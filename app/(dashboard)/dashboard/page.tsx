@@ -112,7 +112,7 @@ function LoadingSkeleton() {
           </div>
         ))}
       </div>
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="skeleton h-72 rounded-2xl lg:col-span-2" />
         <div className="skeleton h-72 rounded-2xl" />
       </div>
@@ -274,7 +274,7 @@ export default function DashboardPage() {
         </div>
       </section>
 
-      <div className="grid gap-8 lg:grid-cols-3 lg:gap-6">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-3 lg:gap-6">
         {/* Recent activity */}
         <section className="min-w-0 lg:col-span-2">
           <SectionHeader title="Recent activity" href="/logs" linkLabel="All logs" />

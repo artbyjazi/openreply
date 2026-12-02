@@ -752,7 +752,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-8">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-8">
         {/* Left: the steps */}
         <div className="min-w-0 space-y-4 sm:space-y-5">
           <section className="card space-y-3 p-4 sm:p-6">

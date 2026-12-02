@@ -305,7 +305,7 @@ export default function CampaignDetailPage() {
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,400px)_1fr] lg:items-start">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)] lg:items-start">
         {/* Flow: after the stats on phones, a left column on desktop. */}
         <section
           aria-labelledby="flow-title"

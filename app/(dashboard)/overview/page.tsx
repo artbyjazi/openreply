@@ -243,7 +243,7 @@ export default function OverviewPage() {
         ) : (
           <>
             {/* Phones, tablets and narrow desktops: one card per post. */}
-            <ul className="grid gap-3 sm:grid-cols-2 xl:hidden">
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:hidden">
               {posts.map((p) => (
                 <li key={p.id} className="card p-4">
                   <div className="flex gap-3">

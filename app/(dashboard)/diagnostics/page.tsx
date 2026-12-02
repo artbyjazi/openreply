@@ -248,7 +248,7 @@ export default function DiagnosticsPage() {
         )}
       </Section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Section title="Campaign DM failures and skips" count={data?.dmFailures.length}>
           {data?.dmFailures.length ? (
             <ul className="divide-y divide-border">

@@ -358,7 +358,7 @@ export default function SettingsPage() {
             <p className="hint mt-0.5">
               They&apos;ll get a link to join with their email.
             </p>
-            <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_9rem_auto] sm:items-end">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_9rem_auto] sm:items-end">
               <div className="space-y-1.5">
                 <label htmlFor="invite-email" className="label">
                   Email
