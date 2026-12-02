@@ -40,6 +40,10 @@ const createAutomationSchema = z
     // Minutes to wait before the follow-up. Capped at 24h so it stays inside
     // Instagram's messaging window.
     followUpDelayMinutes: z.number().int().min(0).max(1440).optional().default(0),
+    collectEmail: z.boolean().optional().default(false),
+    emailPromptMessage: z.string().max(1000).optional().nullable(),
+    emailDelivery: z.enum(["DM", "EMAIL", "BOTH"]).optional().default("DM"),
+    emailSubject: z.string().max(150).optional().nullable(),
     publicReplyEnabled: z.boolean().optional().default(false),
     publicReplyMessage: z.string().max(1000).optional().nullable(),
     publicReplyMessages: z
@@ -101,6 +105,10 @@ const updateAutomationSchema = z.object({
   followUpEnabled: z.boolean().optional(),
   followUpMessage: z.string().max(1000).optional().nullable(),
   followUpDelayMinutes: z.number().int().min(0).max(1440).optional(),
+  collectEmail: z.boolean().optional(),
+  emailPromptMessage: z.string().max(1000).optional().nullable(),
+  emailDelivery: z.enum(["DM", "EMAIL", "BOTH"]).optional(),
+  emailSubject: z.string().max(150).optional().nullable(),
   publicReplyEnabled: z.boolean().optional(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
@@ -418,6 +426,14 @@ export async function POST(request: NextRequest) {
       followUpDelayMinutes: parsed.data.followUpEnabled
         ? parsed.data.followUpDelayMinutes
         : 0,
+      collectEmail: parsed.data.collectEmail,
+      emailPromptMessage: parsed.data.collectEmail
+        ? parsed.data.emailPromptMessage?.trim() || null
+        : null,
+      emailDelivery: parsed.data.collectEmail ? parsed.data.emailDelivery : "DM",
+      emailSubject: parsed.data.collectEmail
+        ? parsed.data.emailSubject?.trim() || null
+        : null,
       publicReplyEnabled: parsed.data.publicReplyEnabled,
       publicReplyMessages: parsed.data.publicReplyEnabled
         ? publicReplyList
@@ -517,6 +533,19 @@ export async function PATCH(request: NextRequest) {
   if (automationData.followUpEnabled === false) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
+  }
+  if (automationData.collectEmail === false) {
+    automationData.emailPromptMessage = null;
+    automationData.emailDelivery = "DM";
+    automationData.emailSubject = null;
+  } else {
+    if (typeof automationData.emailPromptMessage === "string") {
+      automationData.emailPromptMessage =
+        automationData.emailPromptMessage.trim() || null;
+    }
+    if (typeof automationData.emailSubject === "string") {
+      automationData.emailSubject = automationData.emailSubject.trim() || null;
+    }
   }
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {

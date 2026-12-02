@@ -32,6 +32,10 @@ interface Campaign {
   requireFollow: boolean;
   followPromptMessage: string | null;
   followPromptButtonLabel: string | null;
+  collectEmail: boolean;
+  emailPromptMessage: string | null;
+  emailDelivery: "DM" | "EMAIL" | "BOTH";
+  emailSubject: string | null;
   isActive: boolean;
   wholeWordMatch: boolean;
   instagramAccountId: string;
@@ -265,6 +269,10 @@ export default function CampaignsPage() {
           requireFollow: auto.requireFollow,
           followPromptMessage: auto.followPromptMessage,
           followPromptButtonLabel: auto.followPromptButtonLabel,
+          collectEmail: auto.collectEmail,
+          emailPromptMessage: auto.emailPromptMessage,
+          emailDelivery: auto.emailDelivery,
+          emailSubject: auto.emailSubject,
           wholeWordMatch: auto.wholeWordMatch,
           isActive: false,
         }),
@@ -463,6 +471,11 @@ export default function CampaignsPage() {
                   {auto.requireFollow && (
                     <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
                       Follow gate
+                    </span>
+                  )}
+                  {auto.collectEmail && (
+                    <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+                      Collects emails
                     </span>
                   )}
                   {auto.trackedLinks.length >= 2 && (

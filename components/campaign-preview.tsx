@@ -40,6 +40,9 @@ interface CampaignPreviewProps {
   followUpEnabled: boolean;
   followUpMessage: string;
   followUpDelayMinutes?: number;
+  collectEmail: boolean;
+  emailPromptMessage: string;
+  emailDelivery: "DM" | "EMAIL" | "BOTH";
 }
 
 const SAMPLE_USER = "username";
@@ -322,6 +325,9 @@ function DmScreen({
   followUpDelayMinutes = 0,
   linkUrl,
   inboundMessage,
+  collectEmail,
+  emailPromptMessage,
+  emailDelivery,
 }: {
   username: string;
   avatarUrl: string | null;
@@ -342,6 +348,9 @@ function DmScreen({
   followUpDelayMinutes?: number;
   // Present on the keyword-trigger thread: the DM the user sends to start it.
   inboundMessage?: string;
+  collectEmail: boolean;
+  emailPromptMessage: string;
+  emailDelivery: "DM" | "EMAIL" | "BOTH";
 }) {
   return (
     <div className="flex h-full flex-col text-white">
@@ -403,7 +412,34 @@ function DmScreen({
             </div>
           </>
         )}
-        {(() => {
+        {collectEmail && (
+          <>
+            <div className="flex items-end gap-2">
+              <Avatar url={avatarUrl} size={24} />
+              <div className="max-w-[80%] rounded-2xl rounded-bl-md bg-zinc-800 px-3 py-2">
+                <p className="whitespace-pre-wrap text-sm">
+                  {emailPromptMessage.replace(/\{username\}/g, SAMPLE_USER)}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <div className="rounded-2xl rounded-br-md bg-accent px-3 py-2 text-sm">
+                {SAMPLE_USER}@gmail.com
+              </div>
+            </div>
+          </>
+        )}
+        {collectEmail && emailDelivery === "EMAIL" ? (
+          <div className="flex items-end gap-2">
+            <Avatar url={avatarUrl} size={24} />
+            <div className="max-w-[80%] rounded-2xl rounded-bl-md bg-zinc-800 px-3 py-2">
+              <p className="whitespace-pre-wrap text-sm">
+                Done! I just sent it to {SAMPLE_USER}@gmail.com 📬 Check your inbox
+                (and spam, just in case).
+              </p>
+            </div>
+          </div>
+        ) : (() => {
           const resolved = revealMessage.replace(/\{username\}/g, SAMPLE_USER);
           const hasToken = resolved.includes("{link}");
           const showCard = hasLink && hasToken;
@@ -526,6 +562,9 @@ export default function CampaignPreview(props: CampaignPreviewProps) {
             followUpEnabled={props.followUpEnabled}
             followUpMessage={props.followUpMessage}
             followUpDelayMinutes={props.followUpDelayMinutes}
+            collectEmail={props.collectEmail}
+            emailPromptMessage={props.emailPromptMessage}
+            emailDelivery={props.emailDelivery}
             linkUrl={props.linkUrl}
           />
         )}
@@ -548,6 +587,9 @@ export default function CampaignPreview(props: CampaignPreviewProps) {
             followUpEnabled={props.followUpEnabled}
             followUpMessage={props.followUpMessage}
             followUpDelayMinutes={props.followUpDelayMinutes}
+            collectEmail={props.collectEmail}
+            emailPromptMessage={props.emailPromptMessage}
+            emailDelivery={props.emailDelivery}
             linkUrl={props.linkUrl}
             inboundMessage={props.sampleComment}
           />

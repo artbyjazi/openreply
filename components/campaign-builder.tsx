@@ -26,6 +26,10 @@ import {
 
 type TriggerScope = "specific" | "any" | "next";
 type MatchMode = "specific" | "any";
+type EmailDelivery = "DM" | "EMAIL" | "BOTH";
+
+const DEFAULT_EMAIL_PROMPT =
+  "What's the best email to send it to? Just reply here with your email address 📩";
 
 interface LoadedCampaign {
   id: string;
@@ -48,6 +52,10 @@ interface LoadedCampaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  collectEmail: boolean;
+  emailPromptMessage: string | null;
+  emailDelivery: EmailDelivery;
+  emailSubject: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -180,6 +188,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState("");
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
+  const [collectEmail, setCollectEmail] = useState(false);
+  const [emailPromptMessage, setEmailPromptMessage] = useState("");
+  const [emailDelivery, setEmailDelivery] = useState<EmailDelivery>("DM");
+  const [emailSubject, setEmailSubject] = useState("");
 
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
@@ -288,6 +300,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setFollowUpMessage(c.followUpMessage ?? "");
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
+        setCollectEmail(c.collectEmail ?? false);
+        setEmailPromptMessage(c.emailPromptMessage ?? "");
+        setEmailDelivery(c.emailDelivery ?? "DM");
+        setEmailSubject(c.emailSubject ?? "");
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -427,6 +443,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       followUpEnabled,
       followUpMessage: followUpEnabled ? followUpMessage.trim() : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
+      collectEmail,
+      emailPromptMessage: collectEmail ? emailPromptMessage.trim() : "",
+      emailDelivery: collectEmail ? emailDelivery : "DM",
+      emailSubject: collectEmail ? emailSubject.trim() : "",
       isActive: activeValue,
     };
 
@@ -860,6 +880,67 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </div>
             )}
           </div>
+          <div className="mt-3 rounded-lg border border-border p-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-foreground">
+                ask for their email first
+              </span>
+              <Toggle
+                on={collectEmail}
+                onToggle={() => setCollectEmail(!collectEmail)}
+              />
+            </div>
+            {collectEmail && (
+              <div className="mt-3 space-y-3">
+                <textarea
+                  value={emailPromptMessage}
+                  onChange={(e) => setEmailPromptMessage(e.target.value)}
+                  placeholder={DEFAULT_EMAIL_PROMPT}
+                  rows={3}
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
+                  maxLength={1000}
+                />
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-foreground">
+                    Once they reply with their email, send the link
+                  </p>
+                  <Radio
+                    checked={emailDelivery === "DM"}
+                    onSelect={() => setEmailDelivery("DM")}
+                  >
+                    in the DM
+                  </Radio>
+                  <Radio
+                    checked={emailDelivery === "EMAIL"}
+                    onSelect={() => setEmailDelivery("EMAIL")}
+                  >
+                    to their email
+                  </Radio>
+                  <Radio
+                    checked={emailDelivery === "BOTH"}
+                    onSelect={() => setEmailDelivery("BOTH")}
+                  >
+                    both
+                  </Radio>
+                </div>
+                {emailDelivery !== "DM" && (
+                  <input
+                    value={emailSubject}
+                    onChange={(e) => setEmailSubject(e.target.value)}
+                    placeholder="Email subject (e.g. Here's your free guide)"
+                    maxLength={150}
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                  />
+                )}
+                <p className="text-xs text-muted">
+                  Their email is saved under Emails, where you can export the
+                  list.
+                  {emailDelivery !== "DM" &&
+                    " The email uses the link message below. If it can't be sent, they get the link in the DM instead."}
+                </p>
+              </div>
+            )}
+          </div>
         </Section>
 
         <Section title="And then, they will get">
@@ -1011,6 +1092,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             followUpEnabled={followUpEnabled}
             followUpMessage={followUpMessage}
             followUpDelayMinutes={followUpDelayMinutes}
+            collectEmail={collectEmail}
+            emailPromptMessage={emailPromptMessage || DEFAULT_EMAIL_PROMPT}
+            emailDelivery={emailDelivery}
           />
         </div>
       </div>

@@ -77,6 +77,30 @@ function parseRows(text: string): string[][] {
 }
 
 /**
+ * Serialize rows to CSV. Fields are quoted when needed, and any field that a
+ * spreadsheet would read as a formula (=, +, -, @, tab, CR) is prefixed with a
+ * single quote: the values here come from strangers' DMs, and an exported
+ * "email" like `=HYPERLINK(...)` must open as text, not run.
+ */
+export function toCsv(rows: string[][]): string {
+  return (
+    rows
+      .map((row) =>
+        row
+          .map((value) => {
+            let field = value ?? "";
+            if (/^[=+\-@\t\r]/.test(field)) field = `'${field}`;
+            return /[",\n\r]/.test(field)
+              ? `"${field.replace(/"/g, '""')}"`
+              : field;
+          })
+          .join(",")
+      )
+      .join("\r\n") + "\r\n"
+  );
+}
+
+/**
  * Pull the shortcode out of an Instagram post or reel URL so a pasted link
  * can be matched against a media item's permalink. Returns null if the value
  * does not look like an Instagram post URL.

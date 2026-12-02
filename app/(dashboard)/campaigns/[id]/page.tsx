@@ -34,6 +34,10 @@ interface Campaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  collectEmail: boolean;
+  emailPromptMessage: string | null;
+  emailDelivery: "DM" | "EMAIL" | "BOTH";
+  emailSubject: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -247,6 +251,22 @@ export default function CampaignDetailPage() {
           </Summary>
         )}
 
+        {campaign.collectEmail && (
+          <Summary title="They are asked for their email">
+            <FieldBox>
+              {campaign.emailPromptMessage ||
+                "What's the best email to send it to? Just reply here with your email address 📩"}
+            </FieldBox>
+            <FieldBox>
+              {campaign.emailDelivery === "EMAIL"
+                ? "Link is sent to their email"
+                : campaign.emailDelivery === "BOTH"
+                  ? "Link is sent to their email and in the DM"
+                  : "Link is sent in the DM"}
+            </FieldBox>
+          </Summary>
+        )}
+
         <Summary title="And then, they will get a DM">
           <FieldBox>{campaign.dmMessage}</FieldBox>
           {hasLink && (
@@ -371,6 +391,12 @@ export default function CampaignDetailPage() {
             followUpEnabled={campaign.followUpEnabled ?? false}
             followUpMessage={campaign.followUpMessage ?? ""}
             followUpDelayMinutes={campaign.followUpDelayMinutes ?? 0}
+            collectEmail={campaign.collectEmail ?? false}
+            emailPromptMessage={
+              campaign.emailPromptMessage ||
+              "What's the best email to send it to? Just reply here with your email address 📩"
+            }
+            emailDelivery={campaign.emailDelivery ?? "DM"}
           />
           </div>
         )}

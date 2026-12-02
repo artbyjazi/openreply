@@ -84,6 +84,7 @@ model Workspace {
   linkClicks        LinkClick[]
   webhookEvents     WebhookEvent[]
   operationalEvents OperationalEvent[]
+  leads             Lead[]
 
   @@index([ownerId])
 }
@@ -141,6 +142,7 @@ model InstagramAccount {
   dmLogs      DmLog[]
   linkClicks  LinkClick[]
   followerSnapshots FollowerSnapshot[]
+  leads       Lead[]
 
   @@index([workspaceId])
 }
@@ -195,6 +197,13 @@ model Automation {
   // Minutes to wait after the link is delivered before sending the follow-up.
   // 0 sends it right away.
   followUpDelayMinutes Int @default(0)
+  // Email gate: before the link is delivered, ask for the person's email in
+  // the chat. Their reply is captured as a Lead, then the link is delivered
+  // according to emailDelivery (in the DM, by email, or both).
+  collectEmail       Boolean       @default(false)
+  emailPromptMessage String?
+  emailDelivery      EmailDelivery @default(DM)
+  emailSubject       String?
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
@@ -211,6 +220,7 @@ model Automation {
   dmLogs           DmLog[]
   trackedLinks     TrackedLink[]
   linkClicks       LinkClick[]
+  leads            Lead[]
 
   @@index([workspaceId])
   @@index([instagramAccountId])
@@ -251,6 +261,44 @@ model DmLog {
   @@index([automationId])
   @@index([instagramAccountId])
   @@index([status])
+}
+
+/// A person an email-gated campaign asked for their email. Created in
+/// AWAITING_EMAIL when the prompt goes out; moves to CAPTURED when they reply
+/// with an address. One row per person per campaign, so asking again (a second
+/// comment, a repeat DM) reuses it rather than piling up duplicates.
+model Lead {
+  id                 String     @id @default(cuid())
+  workspaceId        String
+  automationId       String
+  instagramAccountId String
+
+  /// The person's Instagram-scoped user id (IGSID).
+  igUserId    String
+  username    String?
+  email       String?
+  status      LeadStatus @default(AWAITING_EMAIL)
+  /// Replies that didn't contain an email. Capped so a person who just keeps
+  /// chatting isn't nagged forever.
+  invalidReplies Int @default(0)
+  requestedAt DateTime   @default(now())
+  capturedAt  DateTime?
+  /// Inbound message id that carried the email. Lets a retried job find the
+  /// lead it already captured and finish delivering.
+  captureMessageId String?
+  productEmailedAt DateTime?
+  productEmailError String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace        Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  automation       Automation       @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  instagramAccount InstagramAccount @relation(fields: [instagramAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([automationId, igUserId])
+  @@index([workspaceId, createdAt])
+  @@index([instagramAccountId, igUserId, status])
 }
 
 // Every comment the system has seen, from either the webhook or the polling
@@ -366,6 +414,17 @@ enum DmStatus {
   SKIPPED_RATE_LIMIT
   SKIPPED_PLAN_LIMIT
   SKIPPED_NO_MATCH
+}
+
+enum LeadStatus {
+  AWAITING_EMAIL
+  CAPTURED
+}
+
+enum EmailDelivery {
+  DM
+  EMAIL
+  BOTH
 }
 
 enum WebhookStatus {
