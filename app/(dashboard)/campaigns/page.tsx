@@ -227,17 +227,24 @@ export default function CampaignsPage() {
   }
 
   async function toggleActive(id: string, isActive: boolean) {
+    // Flip the switch immediately; put it back if the save fails.
+    const setActive = (value: boolean) =>
+      setAutomations((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, isActive: value } : a))
+      );
+    setActive(!isActive);
     try {
-      await fetch(`/api/automations?id=${id}`, {
+      const res = await fetch(`/api/automations?id=${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: !isActive }),
       });
-      setAutomations((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, isActive: !isActive } : a))
-      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error ?? "Update failed");
+      toast(isActive ? "Campaign paused" : "Campaign is live");
     } catch (err) {
       console.error("Failed to toggle:", err);
+      setActive(isActive);
       toast("Could not update the campaign", "error");
     }
   }
@@ -678,8 +685,8 @@ function CampaignCard({
   const hiddenKeywords = auto.keywords.length - shownKeywords.length;
 
   return (
-    <article className="card relative h-full p-4 transition-colors hover:border-border-hover sm:p-5">
-      <div className="flex items-start gap-3 sm:gap-4">
+    <article className="card relative h-full p-3 transition-colors hover:border-border-hover sm:p-5">
+      <div className="flex items-center gap-3 sm:items-start sm:gap-4">
         <CampaignThumb
           campaign={auto}
           thumb={thumb}
@@ -697,24 +704,30 @@ function CampaignCard({
               {auto.name}
             </Link>
           </h3>
-          <div className="mt-1.5 flex min-w-0 items-center gap-2">
-            <span className={`chip ${auto.isActive ? "chip-success" : ""}`}>
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  auto.isActive ? "bg-success" : "bg-muted"
-                }`}
-              />
+          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                auto.isActive ? "bg-success" : "bg-muted"
+              }`}
+            />
+            <span
+              className={`shrink-0 font-semibold ${auto.isActive ? "text-success" : ""}`}
+            >
               {auto.isActive ? "Live" : "Paused"}
             </span>
-            <span className="truncate text-xs text-muted">
-              @{auto.instagramAccount.username}
+            {/* Phones get a one-line stat summary instead of the stat panel. */}
+            <span className="min-w-0 truncate sm:hidden">
+              · {auto.analytics.sent} sent · {auto.analytics.clicks} clicks
+            </span>
+            <span className="hidden min-w-0 truncate sm:inline">
+              · @{auto.instagramAccount.username}
             </span>
           </div>
         </div>
 
         {/* Actions sit above the stretched link. */}
-        <div className="relative z-10 -mr-2 -mt-1.5 flex shrink-0 items-center">
-          <span className="hidden h-11 items-center px-1 sm:flex">
+        <div className="relative z-10 -mr-1 flex shrink-0 items-center gap-0.5 sm:-mr-2 sm:-mt-1.5">
+          <span className="flex h-11 items-center px-1">
             <Switch
               on={auto.isActive}
               onToggle={onToggle}
@@ -726,7 +739,7 @@ function CampaignCard({
             onClick={onMore}
             aria-label={`Actions for ${auto.name}`}
             aria-haspopup="dialog"
-            className="grid h-11 w-11 place-items-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="grid h-11 w-9 place-items-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-foreground sm:w-11"
           >
             <MoreIcon />
           </button>
@@ -734,7 +747,7 @@ function CampaignCard({
       </div>
 
       {/* Trigger chips */}
-      <div className="mt-3 flex flex-wrap gap-1.5">
+      <div className="mt-2.5 flex flex-wrap gap-1.5 sm:mt-3">
         {auto.matchAnyWord ? (
           <span className="chip chip-accent">
             {isStory ? "Any reply" : "Any comment"}
@@ -742,7 +755,7 @@ function CampaignCard({
         ) : (
           <>
             {shownKeywords.map((kw) => (
-              <span key={kw} className="chip chip-accent max-w-full">
+              <span key={kw} className="chip chip-accent max-w-[10rem]">
                 <span className="min-w-0 truncate">{kw}</span>
               </span>
             ))}
@@ -760,45 +773,53 @@ function CampaignCard({
         {auto.trackedLinks.length >= 2 && <span className="chip">2 links</span>}
       </div>
 
-      {/* DM preview */}
-      <p className="mt-3 line-clamp-2 text-sm text-muted">
-        &ldquo;{auto.dmMessage}&rdquo;
-      </p>
-      {auto.trackedLinks[0]?.trackedUrl && (
-        <p className="mt-1 hidden truncate font-mono text-xs text-muted sm:block">
-          {auto.trackedLinks[0].trackedUrl}
+      {/* The fuller detail is for tablets and up; phones open the campaign. */}
+      <div className="hidden sm:block">
+        <p className="mt-3 line-clamp-2 text-sm text-muted">
+          &ldquo;{auto.dmMessage}&rdquo;
         </p>
-      )}
+        {auto.trackedLinks[0]?.trackedUrl && (
+          <p className="mt-1 truncate font-mono text-xs text-muted">
+            {auto.trackedLinks[0].trackedUrl}
+          </p>
+        )}
 
-      {/* Key stats */}
-      <dl className="mt-4 grid grid-cols-3 divide-x divide-border rounded-xl bg-surface-sunken py-2.5 text-center">
-        <Stat label="Sends" value={auto.analytics.sent} />
-        <Stat label="Clicks" value={auto.analytics.clicks} />
-        <Stat label="CTR" value={`${auto.analytics.ctr}%`} />
-      </dl>
+        <dl className="mt-4 grid grid-cols-3 divide-x divide-border rounded-xl bg-surface-sunken py-2.5 text-center">
+          <Stat label="Sends" value={auto.analytics.sent} />
+          <Stat label="Clicks" value={auto.analytics.clicks} />
+          <Stat label="CTR" value={`${auto.analytics.ctr}%`} />
+        </dl>
 
-      {(auto.analytics.failed > 0 ||
-        auto.analytics.skipped > 0 ||
-        auto.analytics.topKeywords.length > 0) && (
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
-          <span>{auto._count.dmLogs} runs</span>
-          {auto.analytics.skipped > 0 && (
-            <span>{auto.analytics.skipped} skipped</span>
-          )}
-          {auto.analytics.failed > 0 && (
-            <span className="font-medium text-error">
-              {auto.analytics.failed} failed
-            </span>
-          )}
-          {auto.analytics.topKeywords.length > 0 && (
-            <span className="hidden min-w-0 truncate sm:inline">
-              Top:{" "}
-              {auto.analytics.topKeywords
-                .map((k) => `${k.keyword} (${k.count})`)
-                .join(", ")}
-            </span>
-          )}
-        </div>
+        {(auto.analytics.failed > 0 ||
+          auto.analytics.skipped > 0 ||
+          auto.analytics.topKeywords.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
+            <span>{auto._count.dmLogs} runs</span>
+            {auto.analytics.skipped > 0 && (
+              <span>{auto.analytics.skipped} skipped</span>
+            )}
+            {auto.analytics.failed > 0 && (
+              <span className="font-medium text-error">
+                {auto.analytics.failed} failed
+              </span>
+            )}
+            {auto.analytics.topKeywords.length > 0 && (
+              <span className="min-w-0 truncate">
+                Top:{" "}
+                {auto.analytics.topKeywords
+                  .map((k) => `${k.keyword} (${k.count})`)
+                  .join(", ")}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Failures matter even on a phone. */}
+      {auto.analytics.failed > 0 && (
+        <p className="mt-2 text-xs font-medium text-error sm:hidden">
+          {auto.analytics.failed} failed
+        </p>
       )}
     </article>
   );
@@ -825,7 +846,7 @@ function CampaignThumb({
         : "Post";
 
   const tile = (
-    <span className="relative grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-border bg-surface-sunken text-muted sm:h-16 sm:w-16">
+    <span className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl border border-border bg-surface-sunken text-muted sm:h-16 sm:w-16">
       <span className="flex flex-col items-center gap-0.5">
         {isStory ? (
           <StoryIcon className="h-5 w-5" />
@@ -834,7 +855,7 @@ function CampaignThumb({
         ) : (
           <ImageIcon className="h-5 w-5" />
         )}
-        <span className="text-[10px] font-medium leading-none">
+        <span className="hidden text-[10px] font-medium leading-none sm:block">
           {placeholderLabel}
         </span>
       </span>
