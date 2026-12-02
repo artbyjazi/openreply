@@ -299,6 +299,30 @@ describe("parseMessageEvents", () => {
     } as Parameters<typeof parseMessageEvents>[0];
   }
 
+  it("should carry the story id when the DM is a story reply", () => {
+    const payload = messagingPayload([
+      {
+        sender: { id: "user_999" },
+        recipient: { id: "ig_456" },
+        message: {
+          mid: "mid_story",
+          text: "GUIDE",
+          reply_to: { story: { id: "story_123", url: "https://cdn.example/s" } },
+        },
+      },
+    ]);
+
+    expect(parseMessageEvents(payload)).toEqual([
+      {
+        instagramAccountId: "ig_456",
+        messageId: "mid_story",
+        messageText: "GUIDE",
+        senderId: "user_999",
+        storyId: "story_123",
+      },
+    ]);
+  });
+
   it("should parse an inbound DM", () => {
     const payload = messagingPayload([
       {

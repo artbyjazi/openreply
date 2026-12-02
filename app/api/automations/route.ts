@@ -1,15 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getCurrentWorkspaceId } from "@/lib/auth";
+import { resolveWorkspace } from "@/lib/api-keys";
 import { prisma } from "@/lib/db/client";
 import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
-import {
-  canManageWorkspace,
-  getCurrentWorkspaceContext,
-} from "@/lib/workspace-access";
+import { canManageWorkspace } from "@/lib/workspace-access";
 
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
@@ -27,6 +24,7 @@ const createAutomationSchema = z
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
+    storyIds: z.array(z.string().min(1).max(64)).max(20).optional().default([]),
     dmMessage: z.string().min(1).max(1000),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -40,6 +38,10 @@ const createAutomationSchema = z
     // Minutes to wait before the follow-up. Capped at 24h so it stays inside
     // Instagram's messaging window.
     followUpDelayMinutes: z.number().int().min(0).max(1440).optional().default(0),
+    collectEmail: z.boolean().optional().default(false),
+    emailPromptMessage: z.string().max(1000).optional().nullable(),
+    emailDelivery: z.enum(["DM", "EMAIL", "BOTH"]).optional().default("DM"),
+    emailSubject: z.string().max(150).optional().nullable(),
     publicReplyEnabled: z.boolean().optional().default(false),
     publicReplyMessage: z.string().max(1000).optional().nullable(),
     publicReplyMessages: z
@@ -61,10 +63,15 @@ const createAutomationSchema = z
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
   })
-  // A campaign must target a specific post, any post, or the next reel.
+  // A campaign must target a specific post, any post, the next reel, or
+  // selected stories.
   .refine(
-    (d) => d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
-    { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
+    (d) =>
+      d.matchAnyPost ||
+      d.pendingNextReel ||
+      Boolean(d.postId) ||
+      d.storyIds.length > 0,
+    { message: "Choose which post(s) or stories trigger the campaign", path: ["postId"] }
   )
   // And it must match either specific words or any word.
   .refine((d) => d.matchAnyWord || d.keywords.length >= 1, {
@@ -90,6 +97,7 @@ const updateAutomationSchema = z.object({
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
   matchAnyWord: z.boolean().optional(),
   dmTriggerEnabled: z.boolean().optional(),
+  storyIds: z.array(z.string().min(1).max(64)).max(20).optional(),
   dmMessage: z.string().min(1).max(1000).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -101,6 +109,10 @@ const updateAutomationSchema = z.object({
   followUpEnabled: z.boolean().optional(),
   followUpMessage: z.string().max(1000).optional().nullable(),
   followUpDelayMinutes: z.number().int().min(0).max(1440).optional(),
+  collectEmail: z.boolean().optional(),
+  emailPromptMessage: z.string().max(1000).optional().nullable(),
+  emailDelivery: z.enum(["DM", "EMAIL", "BOTH"]).optional(),
+  emailSubject: z.string().max(150).optional().nullable(),
   publicReplyEnabled: z.boolean().optional(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
   publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
@@ -122,7 +134,7 @@ const updateAutomationSchema = z.object({
 });
 
 export async function GET(request: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
+  const workspaceId = (await resolveWorkspace(request))?.workspaceId;
   if (!workspaceId) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -276,7 +288,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -395,6 +407,7 @@ export async function POST(request: NextRequest) {
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
       dmTriggerEnabled: parsed.data.dmTriggerEnabled,
+      storyIds: parsed.data.storyIds,
       dmMessage: parsed.data.dmMessage,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
@@ -418,6 +431,14 @@ export async function POST(request: NextRequest) {
       followUpDelayMinutes: parsed.data.followUpEnabled
         ? parsed.data.followUpDelayMinutes
         : 0,
+      collectEmail: parsed.data.collectEmail,
+      emailPromptMessage: parsed.data.collectEmail
+        ? parsed.data.emailPromptMessage?.trim() || null
+        : null,
+      emailDelivery: parsed.data.collectEmail ? parsed.data.emailDelivery : "DM",
+      emailSubject: parsed.data.collectEmail
+        ? parsed.data.emailSubject?.trim() || null
+        : null,
       publicReplyEnabled: parsed.data.publicReplyEnabled,
       publicReplyMessages: parsed.data.publicReplyEnabled
         ? publicReplyList
@@ -446,7 +467,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -518,10 +539,37 @@ export async function PATCH(request: NextRequest) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
   }
+  if (automationData.collectEmail === false) {
+    automationData.emailPromptMessage = null;
+    automationData.emailDelivery = "DM";
+    automationData.emailSubject = null;
+  } else {
+    if (typeof automationData.emailPromptMessage === "string") {
+      automationData.emailPromptMessage =
+        automationData.emailPromptMessage.trim() || null;
+    }
+    if (typeof automationData.emailSubject === "string") {
+      automationData.emailSubject = automationData.emailSubject.trim() || null;
+    }
+  }
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
+  }
+  // Post and story targeting are exclusive: choosing posts clears stories, and
+  // a story campaign carries no post.
+  if (
+    automationData.matchAnyPost === true ||
+    automationData.pendingNextReel === true ||
+    automationData.postId
+  ) {
+    automationData.storyIds = [];
+  } else if (automationData.storyIds && automationData.storyIds.length > 0) {
+    automationData.postId = null;
+    automationData.postUrl = null;
+    automationData.matchAnyPost = false;
+    automationData.pendingNextReel = false;
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {
@@ -608,7 +656,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },

@@ -11,7 +11,9 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import AccountSelect, { type AccountOption } from "@/components/account-select";
+import type { AccountOption } from "@/components/account-select";
+import { EmptyState } from "@/components/ui/controls";
+import { ChevronLeftIcon, InboxIcon, MessageIcon } from "@/components/ui/icons";
 import { readCache, writeCache } from "@/lib/client-cache";
 import type { ConversationListItem } from "@/app/api/instagram/conversations/route";
 import type { ThreadMessage } from "@/app/api/instagram/conversations/[id]/route";
@@ -23,6 +25,37 @@ const POLL_MS = 12_000;
 const CACHE_MAX_AGE_MS = 60_000;
 const convCacheKey = (accountId: string) => `inbox:convs:${accountId}`;
 const msgCacheKey = (conversationId: string) => `inbox:msgs:${conversationId}`;
+
+function Avatar({ name, size = "md" }: { name: string | null; size?: "md" | "lg" }) {
+  return (
+    <span
+      aria-hidden
+      className={`grid shrink-0 place-items-center rounded-full bg-accent-soft font-semibold uppercase text-accent ${
+        size === "lg" ? "h-11 w-11 text-base" : "h-9 w-9 text-sm"
+      }`}
+    >
+      {(name ?? "?").charAt(0)}
+    </span>
+  );
+}
+
+function SendGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className="h-5 w-5 shrink-0"
+    >
+      <path d="M22 2 11 13" />
+      <path d="M22 2 15 22l-4-9-9-4z" />
+    </svg>
+  );
+}
 
 function formatTime(iso: string | null): string {
   if (!iso) return "";
@@ -37,6 +70,7 @@ function formatTime(iso: string | null): string {
 
 export default function InboxPage() {
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   // Seed from the last-used account so a revisit can paint the cached
   // conversation list immediately, before the account list even loads.
   const [selectedAccountId, setSelectedAccountId] = useState(() => {
@@ -79,7 +113,8 @@ export default function InboxPage() {
             : payload.data.selectedInstagramAccountId || next[0]?.id || "";
         });
       })
-      .catch(() => setAccounts([]));
+      .catch(() => setAccounts([]))
+      .finally(() => setAccountsLoaded(true));
   }, []);
 
   // Remember the chosen account for the next visit.
@@ -256,154 +291,249 @@ export default function InboxPage() {
     }
   }
 
+  // No connected account: nothing to show, and no thread can ever load.
+  if (accountsLoaded && accounts.length === 0) {
+    return (
+      <EmptyState
+        icon={<InboxIcon className="h-6 w-6" />}
+        title="Connect Instagram to use the inbox"
+        description="Once an account is connected, its DM conversations show up here and you can reply right from OpenReply."
+        action={
+          <a href="/api/instagram/connect" className="btn btn-primary">
+            Connect Instagram
+          </a>
+        }
+      />
+    );
+  }
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-end justify-between gap-4">
-        <h1 className="text-lg font-semibold text-foreground">Inbox</h1>
-        {accounts.length > 1 && (
-          <AccountSelect
-            accounts={accounts}
-            value={selectedAccountId}
-            onChange={setSelectedAccountId}
-            includeAll={false}
-          />
-        )}
-      </div>
-
-      <div className="grid h-[calc(100dvh-11rem)] grid-cols-1 overflow-hidden rounded border border-border sm:grid-cols-[300px_1fr]">
-        {/* Conversation list. On mobile it takes the full pane and is hidden
-            once a thread is open (ManyChat-style); on sm+ it is always shown. */}
-        <div
-          className={`min-h-0 flex-col border-b border-border sm:flex sm:border-b-0 sm:border-r ${
-            active ? "hidden" : "flex"
-          }`}
-        >
-          <div className="shrink-0 border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
-            Conversations
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {convLoading ? (
-              <p className="px-4 py-6 text-sm text-muted">Loading…</p>
-            ) : convError ? (
-              <p className="px-4 py-6 text-sm text-error">{convError}</p>
-            ) : conversations.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted">No conversations yet.</p>
-            ) : (
-              conversations.map((c) => {
-                const isActive = c.id === activeId;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => openConversation(c.id)}
-                    className={`block w-full border-b border-border px-4 py-3 text-left ${
-                      isActive ? "bg-surface-hover" : "hover:bg-surface-hover"
-                    }`}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">
-                        @{c.contact.username ?? "unknown"}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-zinc-500">
-                        {formatTime(c.updatedTime)}
-                      </span>
-                    </div>
-                    {c.lastMessage && (
-                      <p className="mt-0.5 truncate text-xs text-muted">
-                        {c.lastMessage.fromMe ? "You: " : ""}
-                        {c.lastMessage.text || "(no text)"}
-                      </p>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Thread. On mobile it is only shown once a conversation is open and
-            fills the pane; on sm+ it always sits beside the list. */}
-        <div
-          className={`min-h-0 flex-col ${active ? "flex" : "hidden sm:flex"}`}
-        >
-          {!active ? (
-            <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted">
-              Select a conversation to read and reply.
-            </div>
-          ) : (
-            <>
-              <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
-                <button
-                  type="button"
-                  onClick={() => setActiveId(null)}
-                  className="-ml-1 rounded px-2 py-1 text-muted hover:text-foreground sm:hidden"
-                  aria-label="Back to conversations"
-                >
-                  Back
-                </button>
-                <span className="truncate">
-                  @{active.contact.username ?? "unknown"}
-                </span>
-              </div>
-
-              <div ref={scrollRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
-                {threadLoading && messages.length === 0 ? (
-                  <p className="text-sm text-muted">Loading…</p>
-                ) : messages.length === 0 ? (
-                  <p className="text-sm text-muted">No messages.</p>
-                ) : (
-                  messages.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`flex ${m.fromMe ? "justify-end" : "justify-start"}`}
-                    >
-                      <div
-                        className={`max-w-[75%] rounded-lg px-3 py-2 text-sm ${
-                          m.fromMe
-                            ? "bg-accent text-white"
-                            : "bg-surface text-foreground border border-border"
-                        }`}
-                      >
-                        <p className="whitespace-pre-wrap break-words">{m.text}</p>
-                        <p
-                          className={`mt-1 text-[10px] ${
-                            m.fromMe ? "text-white/70" : "text-zinc-500"
-                          }`}
-                        >
-                          {formatTime(m.createdTime)}
-                        </p>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="shrink-0 border-t border-border p-3">
-                {sendError && (
-                  <p className="mb-2 text-xs text-error">{sendError}</p>
-                )}
-                <div className="flex items-end gap-2">
-                  <textarea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    rows={1}
-                    placeholder="Write a reply…  (Enter to send, Shift+Enter for a new line)"
-                    className="max-h-32 min-h-[40px] flex-1 resize-none rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleSend()}
-                    disabled={sending || !draft.trim()}
-                    className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {sending ? "Sending…" : "Send"}
-                  </button>
-                </div>
-              </div>
-            </>
+    // Sized to exactly fill the space between the sticky top bar and the phone
+    // tab bar (or the window bottom on desktop), so only the panes scroll. The
+    // negative bottom margin cancels the part of the shell's bottom padding the
+    // tab bar doesn't actually cover, so the page itself never scrolls.
+    <div
+      className={[
+        "card grid grid-rows-1 overflow-hidden p-0",
+        "h-[calc(100dvh_-_148px_-_max(12px,env(safe-area-inset-bottom)))]",
+        "sm:h-[calc(100dvh_-_160px_-_max(12px,env(safe-area-inset-bottom)))]",
+        "mb-[calc(max(12px,env(safe-area-inset-bottom))_-_40px)]",
+        "lg:mb-0 lg:h-[calc(100dvh_-_128px)]",
+        "md:grid-cols-[280px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]",
+      ].join(" ")}
+    >
+      {/* Conversation list. On phones it fills the card and is hidden once a
+          thread is open; from md up it always sits on the left. */}
+      <div
+        className={`min-h-0 flex-col md:flex md:border-r md:border-border ${
+          active ? "hidden" : "flex"
+        }`}
+      >
+        <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-4 py-2">
+          <h2 className="text-sm font-semibold text-foreground">Conversations</h2>
+          {!convLoading && conversations.length > 0 && (
+            <span className="chip">{conversations.length}</span>
+          )}
+          {accounts.length > 1 && (
+            <select
+              aria-label="Instagram account"
+              value={selectedAccountId}
+              onChange={(e) => setSelectedAccountId(e.target.value)}
+              className="input ml-auto min-h-10 w-auto min-w-0 max-w-[55%] truncate py-1.5"
+            >
+              {accounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  @{account.username}
+                </option>
+              ))}
+            </select>
           )}
         </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {convLoading ? (
+            <ul aria-busy="true" aria-label="Loading conversations">
+              {[...Array(7)].map((_, i) => (
+                <li key={i} className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="skeleton h-9 w-9 shrink-0 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="skeleton h-3.5 w-28" />
+                    <div className="skeleton h-3 w-44 max-w-full" />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : convError ? (
+            <div className="flex flex-col items-center px-6 py-12 text-center">
+              <p className="text-sm font-medium text-error">{convError}</p>
+              <button
+                type="button"
+                onClick={() => void loadConversations(false)}
+                className="btn btn-secondary btn-sm mt-4"
+              >
+                Try again
+              </button>
+            </div>
+          ) : conversations.length === 0 ? (
+            <div className="flex flex-col items-center px-6 py-12 text-center">
+              <span className="mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-accent-soft text-accent">
+                <MessageIcon className="h-6 w-6" />
+              </span>
+              <p className="text-sm font-semibold text-foreground">No conversations yet</p>
+              <p className="mt-1 max-w-xs text-sm text-muted">
+                DMs to this account will appear here.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-border">
+              {conversations.map((c) => {
+                const isActive = c.id === activeId;
+                return (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      onClick={() => openConversation(c.id)}
+                      aria-current={isActive ? "true" : undefined}
+                      className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
+                        isActive ? "bg-accent-soft" : "hover:bg-surface-hover"
+                      }`}
+                    >
+                      <Avatar name={c.contact.username} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-foreground">
+                            @{c.contact.username ?? "unknown"}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted">
+                            {formatTime(c.updatedTime)}
+                          </span>
+                        </span>
+                        {c.lastMessage && (
+                          <span className="mt-0.5 block truncate text-sm text-muted">
+                            {c.lastMessage.fromMe ? "You: " : ""}
+                            {c.lastMessage.text || "(no text)"}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* Thread. On phones it replaces the list once a conversation is open;
+          from md up it always sits beside the list. */}
+      <div className={`min-h-0 min-w-0 flex-col ${active ? "flex" : "hidden md:flex"}`}>
+        {!active ? (
+          <div className="flex flex-1 flex-col items-center justify-center bg-surface-sunken p-6 text-center">
+            <span className="mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-accent-soft text-accent">
+              <InboxIcon className="h-6 w-6" />
+            </span>
+            <p className="text-sm font-semibold text-foreground">Select a conversation</p>
+            <p className="mt-1 text-sm text-muted">Pick a thread to read and reply.</p>
+          </div>
+        ) : (
+          <>
+            <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-2 py-2 md:px-4">
+              <button
+                type="button"
+                onClick={() => setActiveId(null)}
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-hover hover:text-foreground md:hidden"
+                aria-label="Back to conversations"
+              >
+                <ChevronLeftIcon className="h-6 w-6" />
+              </button>
+              <Avatar name={active.contact.username} />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-foreground">
+                  @{active.contact.username ?? "unknown"}
+                </p>
+                <p className="text-xs text-muted">Instagram DM</p>
+              </div>
+            </div>
+
+            <div
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-sunken px-3 py-4 sm:px-5"
+            >
+              {threadLoading && messages.length === 0 ? (
+                <div className="space-y-3" aria-busy="true" aria-label="Loading messages">
+                  {["w-40", "ml-auto w-52", "w-32", "ml-auto w-24"].map((w, i) => (
+                    <div key={i} className={`skeleton h-10 rounded-2xl ${w}`} />
+                  ))}
+                </div>
+              ) : messages.length === 0 ? (
+                <p className="py-10 text-center text-sm text-muted">No messages yet.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {messages.map((m) => {
+                    const pending = m.id.startsWith("optimistic-");
+                    return (
+                      <li
+                        key={m.id}
+                        className={`flex ${m.fromMe ? "justify-end" : "justify-start"}`}
+                      >
+                        <div
+                          className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug sm:max-w-[70%] sm:text-sm ${
+                            m.fromMe
+                              ? "rounded-br-md bg-accent text-accent-fg"
+                              : "rounded-bl-md border border-border bg-surface text-foreground"
+                          } ${pending ? "opacity-70" : ""}`}
+                        >
+                          <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                          <p
+                            className={`mt-1 text-[11px] ${
+                              m.fromMe ? "text-accent-fg/75" : "text-muted"
+                            }`}
+                          >
+                            {pending ? "Sending…" : formatTime(m.createdTime)}
+                          </p>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            <div className="shrink-0 border-t border-border bg-surface p-2 sm:p-3">
+              {sendError && (
+                <p
+                  role="alert"
+                  className="mb-2 rounded-xl bg-error-soft px-3 py-2 text-xs text-error"
+                >
+                  {sendError}
+                </p>
+              )}
+              <div className="flex items-end gap-2">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  rows={1}
+                  aria-label={`Reply to @${active.contact.username ?? "unknown"}`}
+                  placeholder="Write a reply…"
+                  className="input max-h-32 min-h-11 flex-1 resize-none py-2.5 [field-sizing:content]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={sending || !draft.trim()}
+                  aria-label={sending ? "Sending" : "Send"}
+                  className="btn btn-primary h-11 w-11 shrink-0 rounded-full p-0"
+                >
+                  <SendGlyph />
+                </button>
+              </div>
+              <p className="mt-1.5 hidden px-1 text-[11px] text-muted md:block">
+                Enter to send · Shift+Enter for a new line
+              </p>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

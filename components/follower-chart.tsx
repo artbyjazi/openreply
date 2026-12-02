@@ -14,14 +14,15 @@
 
 import { useState } from "react";
 import {
+  Area,
+  AreaChart,
   CartesianGrid,
-  Line,
-  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import { ChartIcon } from "@/components/ui/icons";
 
 export interface FollowerChartPoint {
   date: string;
@@ -29,11 +30,10 @@ export interface FollowerChartPoint {
   delta: number | null;
 }
 
-// Colors read against the light chart surface (#ffffff): the accent line clears
-// 3:1 contrast and grid/axis text match the muted/border tokens. See globals.css.
-const SERIES_COLOR = "#f97316";
-const GRID_COLOR = "#e4e4e7";
-const AXIS_TEXT = "#71717a";
+// Theme tokens (globals.css), so the chart follows light/dark mode.
+const SERIES_COLOR = "var(--accent)";
+const GRID_COLOR = "var(--border)";
+const AXIS_TEXT = "var(--muted)";
 
 function formatCompact(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -64,13 +64,13 @@ function ChartTooltip({
   const point = payload[0].payload;
 
   return (
-    <div className="rounded border border-border bg-surface px-3 py-2 text-xs shadow-lg">
+    <div className="rounded-xl border border-border bg-surface px-3 py-2 text-xs shadow-pop">
       <p className="text-muted">{formatDay(point.date)}</p>
-      <p className="mt-1 font-semibold text-foreground">
+      <p className="mt-0.5 font-semibold text-foreground tabular-nums">
         {point.followers.toLocaleString()} followers
       </p>
       {point.delta !== null && point.delta !== 0 && (
-        <p className={point.delta > 0 ? "text-success" : "text-error"}>
+        <p className={`tabular-nums ${point.delta > 0 ? "text-success" : "text-error"}`}>
           {formatSigned(point.delta)} that day
         </p>
       )}
@@ -95,42 +95,61 @@ export default function FollowerChart({
     data.length > 1 ? data[data.length - 1].followers - data[0].followers : null;
 
   return (
-    <div className="panel rounded p-4 sm:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <section className="card p-4 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">
-            Followers over time
+          <h2 className="text-sm font-semibold text-foreground sm:text-base">
+            Followers
           </h2>
-          <p className="mt-1 text-sm text-muted">
-            {current === null
-              ? "Follower count unavailable"
-              : `${current.toLocaleString()} now`}
-            {net !== null && (
+          <p className="mt-1 text-2xl font-bold tracking-tight text-foreground tabular-nums sm:text-3xl">
+            {current === null ? "—" : current.toLocaleString()}
+          </p>
+          <p className="mt-0.5 text-xs text-muted sm:text-sm">
+            {current === null ? (
+              "Follower count unavailable"
+            ) : net !== null ? (
               <>
-                {" · "}
-                <span className={net >= 0 ? "text-success" : "text-error"}>
+                <span
+                  className={`font-semibold tabular-nums ${net >= 0 ? "text-success" : "text-error"}`}
+                >
                   {formatSigned(net)}
                 </span>{" "}
                 over {data.length} days
               </>
+            ) : (
+              "Current total"
             )}
           </p>
         </div>
         {data.length > 1 && (
-          <button
-            type="button"
-            onClick={() => setShowTable((v) => !v)}
-            className="rounded border border-border px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-border-hover hover:text-foreground"
-          >
-            {showTable ? "Show chart" : "Show table"}
-          </button>
+          <div className="segmented" role="group" aria-label="Follower view">
+            <button
+              type="button"
+              aria-pressed={!showTable}
+              onClick={() => setShowTable(false)}
+            >
+              Chart
+            </button>
+            <button
+              type="button"
+              aria-pressed={showTable}
+              onClick={() => setShowTable(true)}
+            >
+              Table
+            </button>
+          </div>
         )}
       </div>
 
       {data.length < 2 ? (
-        <div className="mt-6 rounded border border-border bg-surface/60 p-6 text-center">
-          <p className="text-sm text-foreground">Collecting follower history</p>
-          <p className="mt-1 text-sm text-muted">
+        <div className="mt-5 flex flex-col items-center rounded-xl bg-surface-sunken px-4 py-8 text-center">
+          <span className="mb-3 grid h-10 w-10 place-items-center rounded-xl bg-accent-soft text-accent">
+            <ChartIcon className="h-5 w-5" />
+          </span>
+          <p className="text-sm font-semibold text-foreground">
+            Collecting follower history
+          </p>
+          <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
             {data.length === 0
               ? "No snapshots recorded yet."
               : "One day recorded so far."}{" "}
@@ -139,25 +158,31 @@ export default function FollowerChart({
           </p>
         </div>
       ) : showTable ? (
-        <div className="mt-4 max-h-72 overflow-y-auto">
+        <div className="mt-4 max-h-80 overflow-y-auto">
           <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-zinc-500">
-                <th className="py-2 pr-4 font-medium">Date</th>
-                <th className="py-2 px-3 font-medium text-right">Followers</th>
-                <th className="py-2 pl-3 font-medium text-right">Change</th>
+            <thead className="sticky top-0 bg-surface">
+              <tr className="border-b border-border text-left text-xs text-muted">
+                <th className="py-2 pr-3 font-medium">Date</th>
+                <th className="px-3 py-2 text-right font-medium">Followers</th>
+                <th className="py-2 pl-3 text-right font-medium">Change</th>
               </tr>
             </thead>
             <tbody>
               {[...data].reverse().map((p) => (
                 <tr key={p.date} className="border-b border-border last:border-0">
-                  <td className="py-2 pr-4 text-foreground">
-                    {formatDay(p.date)}
-                  </td>
-                  <td className="py-2 px-3 text-right text-muted">
+                  <td className="py-2.5 pr-3 text-foreground">{formatDay(p.date)}</td>
+                  <td className="px-3 py-2.5 text-right text-foreground tabular-nums">
                     {p.followers.toLocaleString()}
                   </td>
-                  <td className="py-2 pl-3 text-right text-muted">
+                  <td
+                    className={`py-2.5 pl-3 text-right tabular-nums ${
+                      p.delta === null || p.delta === 0
+                        ? "text-muted"
+                        : p.delta > 0
+                          ? "text-success"
+                          : "text-error"
+                    }`}
+                  >
                     {p.delta === null ? "—" : formatSigned(p.delta)}
                   </td>
                 </tr>
@@ -166,31 +191,26 @@ export default function FollowerChart({
           </table>
         </div>
       ) : (
-        <div className="mt-6 h-56 sm:h-64">
+        <div className="-mx-1 mt-5 h-52 sm:mx-0 sm:h-64">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={data}
-              margin={{ top: 8, right: 16, bottom: 0, left: 0 }}
-            >
-              <CartesianGrid
-                vertical={false}
-                stroke={GRID_COLOR}
-                strokeDasharray="3 3"
-              />
+            <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} stroke={GRID_COLOR} strokeDasharray="3 3" />
               <XAxis
                 dataKey="date"
                 tickFormatter={formatDay}
-                tick={{ fill: AXIS_TEXT, fontSize: 12 }}
+                tick={{ fill: AXIS_TEXT, fontSize: 11 }}
                 stroke={GRID_COLOR}
                 tickLine={false}
-                minTickGap={24}
+                axisLine={false}
+                minTickGap={28}
+                tickMargin={8}
               />
               <YAxis
                 tickFormatter={formatCompact}
-                tick={{ fill: AXIS_TEXT, fontSize: 12 }}
-                stroke={GRID_COLOR}
+                tick={{ fill: AXIS_TEXT, fontSize: 11 }}
                 tickLine={false}
-                width={52}
+                axisLine={false}
+                width={44}
                 // Followers rarely start near zero, so a zero baseline would
                 // flatten the line into a straight edge.
                 domain={["dataMin - 5", "dataMax + 5"]}
@@ -199,19 +219,26 @@ export default function FollowerChart({
                 content={<ChartTooltip />}
                 cursor={{ stroke: GRID_COLOR, strokeWidth: 1 }}
               />
-              <Line
+              <Area
                 type="monotone"
                 dataKey="followers"
                 stroke={SERIES_COLOR}
                 strokeWidth={2}
+                fill={SERIES_COLOR}
+                fillOpacity={0.08}
                 dot={false}
-                activeDot={{ r: 4, fill: SERIES_COLOR, stroke: "#ffffff", strokeWidth: 2 }}
+                activeDot={{
+                  r: 4,
+                  fill: SERIES_COLOR,
+                  stroke: "var(--surface)",
+                  strokeWidth: 2,
+                }}
                 isAnimationActive={false}
               />
-            </LineChart>
+            </AreaChart>
           </ResponsiveContainer>
         </div>
       )}
-    </div>
+    </section>
   );
 }

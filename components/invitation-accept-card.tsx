@@ -35,12 +35,17 @@ export default function InvitationAcceptCard({
 
   if (!isSignedIn) {
     return (
-      <a
-        href="/login"
-        className="inline-flex items-center justify-center rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-white transition hover:bg-accent-hover"
-      >
-        Sign in to accept
-      </a>
+      <div className="space-y-3">
+        <a
+          href={`/login?callbackUrl=${encodeURIComponent(`/invite/${token}`)}`}
+          className="btn btn-primary btn-lg w-full"
+        >
+          Sign in to accept
+        </a>
+        <p className="hint text-center">
+          Sign in with {invitedEmail} to join.
+        </p>
+      </div>
     );
   }
 
@@ -50,15 +55,18 @@ export default function InvitationAcceptCard({
         type="button"
         onClick={acceptInvite}
         disabled={busy}
-        className="inline-flex items-center justify-center rounded-xl bg-accent px-5 py-3 text-sm font-semibold text-white transition hover:bg-accent-hover disabled:opacity-50"
+        className="btn btn-primary btn-lg w-full"
       >
         {busy ? "Accepting..." : "Accept invitation"}
       </button>
-      {message && <p className="text-sm text-error">{message}</p>}
-      <p className="text-xs text-muted">
+      {message && (
+        <p role="alert" className="rounded-xl bg-error-soft px-4 py-3 text-sm text-error">
+          {message}
+        </p>
+      )}
+      <p className="hint text-center">
         Use the magic link account for {invitedEmail}.
       </p>
     </div>
   );
 }
-

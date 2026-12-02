@@ -1,67 +1,63 @@
 "use client";
 
 /**
- * Top Bar
- *
- * Page title, mobile hamburger, and connection status.
+ * Top bar: page title (with a back button on nested pages) and the connected
+ * account. Sticky and translucent so content scrolls under it.
  */
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-
-const pageTitles: Record<string, string> = {
-  "/dashboard": "Dashboard",
-  "/campaigns": "Campaigns",
-  "/campaigns/new": "New Campaign",
-  "/automations": "Campaigns",
-  "/automations/new": "New Campaign",
-  "/logs": "DM Logs",
-  "/settings": "Settings",
-  "/diagnostics": "Diagnostics",
-};
+import { backHref, pageTitle } from "@/components/nav-items";
+import { ChevronLeftIcon, LogoMark } from "@/components/ui/icons";
 
 interface TopBarProps {
-  onMenuClick: () => void;
   instagramUsername: string | null;
   instagramAccountCount: number;
 }
 
 export default function TopBar({
-  onMenuClick,
   instagramUsername,
   instagramAccountCount,
 }: TopBarProps) {
   const pathname = usePathname();
-  const title = pageTitles[pathname] ?? "Dashboard";
+  const title = pageTitle(pathname);
+  const back = backHref(pathname);
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between gap-3 h-16 px-4 lg:px-8 border-b border-border bg-background">
-      <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-        <button
-          onClick={onMenuClick}
-          className="lg:hidden shrink-0 px-2.5 py-1.5 rounded border border-border text-sm text-muted hover:text-foreground"
-          aria-label="Toggle sidebar"
-        >
-          Menu
-        </button>
-        <h1 className="truncate text-base font-semibold sm:text-lg">{title}</h1>
-      </div>
+    <header className="sticky top-0 z-30 border-b border-border/70 bg-background/80 backdrop-blur-xl">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:h-16 lg:px-8">
+        <div className="flex min-w-0 items-center gap-2">
+          {back ? (
+            <Link
+              href={back}
+              aria-label="Back"
+              className="-ml-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-hover hover:text-foreground"
+            >
+              <ChevronLeftIcon className="h-6 w-6" />
+            </Link>
+          ) : (
+            <Link href="/dashboard" className="lg:hidden" aria-label="Home">
+              <LogoMark className="h-8 w-8" />
+            </Link>
+          )}
+          <h1 className="truncate text-lg font-bold tracking-tight sm:text-xl">{title}</h1>
+        </div>
 
-      {instagramAccountCount > 0 ? (
-        <p className="shrink-0 truncate text-sm text-muted">
-          {instagramAccountCount > 1
-            ? `${instagramAccountCount} accounts`
-            : `@${instagramUsername}`}
-        </p>
-      ) : (
-        <a
-          href="/api/instagram/connect"
-          className="shrink-0 whitespace-nowrap text-sm font-medium px-3 py-1.5 rounded bg-accent text-white hover:bg-accent-hover"
-        >
-          {/* Full label needs more room than a 360px header has to spare. */}
-          <span className="sm:hidden">Connect</span>
-          <span className="hidden sm:inline">Connect Instagram</span>
-        </a>
-      )}
+        {instagramAccountCount > 0 ? (
+          <span className="chip max-w-[45%] truncate">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+            <span className="truncate">
+              {instagramAccountCount > 1
+                ? `${instagramAccountCount} accounts`
+                : `@${instagramUsername}`}
+            </span>
+          </span>
+        ) : (
+          <a href="/api/instagram/connect" className="btn btn-primary btn-sm">
+            Connect Instagram
+          </a>
+        )}
+      </div>
     </header>
   );
 }

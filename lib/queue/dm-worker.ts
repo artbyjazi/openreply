@@ -16,6 +16,7 @@ import {
   MetaApiError,
   RateLimitError,
   TokenExpiredError,
+  getMessagingUsername,
   getUserFollowStatus,
   sendCommentReply,
   sendDirectMessage,
@@ -26,6 +27,15 @@ import {
   sendPrivateReplyWithLinkButton,
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
+import type { EmailDelivery, Prisma } from "@/app/generated/prisma/client";
+import {
+  DEFAULT_EMAIL_PROMPT,
+  DEFAULT_EMAIL_SUBJECT,
+  EMAIL_RETRY_MESSAGE,
+  EMAIL_SENT_CONFIRMATION,
+  extractEmail,
+  sendProductEmail,
+} from "@/lib/email/lead-email";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
@@ -110,29 +120,66 @@ function buildInlineLinkFallback(
 }
 
 type RevealAutomation = {
+  id: string;
+  workspaceId: string;
+  instagramAccountId: string;
   dmMessage: string;
   linkButtonLabel: string | null;
   trackedLinks: WorkerTrackedLink[];
   instagramAccount: { instagramId: string };
+  collectEmail: boolean;
+  emailPromptMessage: string | null;
+  emailDelivery: EmailDelivery;
+  emailSubject: string | null;
 };
 
 /**
- * Deliver a campaign's reveal message as a direct message. Shared by the
- * button-tap (postback) path and the DM keyword-trigger path — both already
- * have an open conversation with the user, so neither uses a private reply.
+ * Where a message goes. A comment is answered with its one private reply; an
+ * open conversation (button tap, inbound DM) gets a plain direct message. The
+ * reveal and email-gate logic is the same either way, so it is written once
+ * against this interface.
  */
-async function sendRevealDirectMessage(
+interface MessageChannel {
+  sendText(text: string): Promise<unknown>;
+  sendLinks(text: string, buttons: { title: string; url: string }[]): Promise<unknown>;
+}
+
+function privateReplyChannel(
   accessToken: string,
+  instagramId: string,
+  commentId: string
+): MessageChannel {
+  return {
+    sendText: (text) => sendPrivateReply(accessToken, instagramId, commentId, text),
+    sendLinks: (text, buttons) =>
+      sendPrivateReplyWithLinkButton(accessToken, instagramId, commentId, text, buttons),
+  };
+}
+
+function directChannel(
+  accessToken: string,
+  instagramId: string,
+  userId: string
+): MessageChannel {
+  return {
+    sendText: (text) => sendDirectMessage(accessToken, instagramId, userId, text),
+    sendLinks: (text, buttons) =>
+      sendDirectMessageWithLinkButton(accessToken, instagramId, userId, text, buttons),
+  };
+}
+
+/**
+ * Deliver a campaign's reveal message (the DM with the link). Tries the button
+ * template first and falls back to inline links if Meta rejects the template.
+ */
+async function sendReveal(
+  channel: MessageChannel,
   automation: RevealAutomation,
-  userId: string,
   commenterName: string | null,
   context: string
 ): Promise<void> {
   if (automation.trackedLinks.length === 0) {
-    await sendDirectMessage(
-      accessToken,
-      automation.instagramAccount.instagramId,
-      userId,
+    await channel.sendText(
       renderMessageWithTracking({
         message: automation.dmMessage,
         commenterName,
@@ -142,7 +189,6 @@ async function sendRevealDirectMessage(
     return;
   }
 
-  // Try button template first; if Meta rejects it, fall back to inline links.
   const bodyText =
     renderMessageWithoutLink({
       message: automation.dmMessage,
@@ -154,16 +200,11 @@ async function sendRevealDirectMessage(
   );
 
   try {
-    await sendDirectMessageWithLinkButton(
-      accessToken,
-      automation.instagramAccount.instagramId,
-      userId,
-      bodyText,
-      buttons
-    );
+    await channel.sendLinks(bodyText, buttons);
   } catch (buttonError) {
-    // A closed messaging window rejects the text retry too, so don't let it
-    // overwrite the original error with a misleading one.
+    // Only a template rejection is worth retrying as text. Anything else
+    // (closed window, comment already replied to) fails the same way and
+    // would replace the real error with a misleading one.
     if (!isTemplateRejection(buttonError)) throw buttonError;
 
     console.log(
@@ -171,10 +212,7 @@ async function sendRevealDirectMessage(
       formatError(buttonError)
     );
     try {
-      await sendDirectMessage(
-        accessToken,
-        automation.instagramAccount.instagramId,
-        userId,
+      await channel.sendText(
         buildInlineLinkFallback(
           automation.dmMessage,
           commenterName,
@@ -183,9 +221,168 @@ async function sendRevealDirectMessage(
         )
       );
     } catch {
+      // For a private reply the first attempt consumed the comment's single
+      // allowed reply, so this one fails with "invalid for a private reply"
+      // whatever the real problem was. Surface the original rejection.
       throw buttonError;
     }
   }
+}
+
+// A product email sent this recently is treated as already delivered, so a
+// retried job (BullMQ backs off 5 + 15 + 45 min) never emails the person twice.
+const PRODUCT_EMAIL_DEDUPE_MS = 2 * 60 * 60 * 1000;
+
+type DeliverableLead = {
+  id: string;
+  email: string;
+  productEmailedAt: Date | null;
+};
+
+/**
+ * Deliver the campaign's link to someone whose email has been captured,
+ * honouring the campaign's delivery setting:
+ *   DM    → the usual link DM
+ *   EMAIL → email the link, then confirm in the DM
+ *   BOTH  → email the link and send the link DM
+ * If the email can't be sent, the link goes out in the DM instead so the
+ * person is never left with nothing.
+ */
+async function deliverToLead(
+  channel: MessageChannel,
+  automation: RevealAutomation,
+  lead: DeliverableLead,
+  commenterName: string | null,
+  context: string
+): Promise<void> {
+  let emailed = false;
+
+  if (automation.emailDelivery !== "DM") {
+    const recentlyEmailed =
+      lead.productEmailedAt &&
+      Date.now() - lead.productEmailedAt.getTime() < PRODUCT_EMAIL_DEDUPE_MS;
+
+    if (recentlyEmailed) {
+      emailed = true;
+    } else {
+      const hasButtons = automation.trackedLinks.length > 0;
+      try {
+        await sendProductEmail({
+          to: lead.email,
+          subject: renderMessageWithoutLink({
+            message: automation.emailSubject?.trim() || DEFAULT_EMAIL_SUBJECT,
+            commenterName,
+          }),
+          body: hasButtons
+            ? renderMessageWithoutLink({ message: automation.dmMessage, commenterName })
+            : renderMessageWithTracking({
+                message: automation.dmMessage,
+                commenterName,
+                trackedLinks: automation.trackedLinks,
+              }),
+          links: hasButtons
+            ? buildLinkButtons(automation.trackedLinks, automation.linkButtonLabel).map(
+                (b) => ({ label: b.title, url: b.url })
+              )
+            : [],
+        });
+        emailed = true;
+        await prisma.lead.update({
+          where: { id: lead.id },
+          data: { productEmailedAt: new Date(), productEmailError: null },
+        });
+      } catch (error) {
+        console.error("[DM Worker] Product email failed:", formatError(error));
+        await prisma.lead
+          .update({
+            where: { id: lead.id },
+            data: { productEmailError: formatError(error) },
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  if (automation.emailDelivery === "EMAIL" && emailed) {
+    await channel.sendText(
+      EMAIL_SENT_CONFIRMATION.replace("{email}", lead.email)
+    );
+    return;
+  }
+
+  await sendReveal(channel, automation, commenterName, context);
+}
+
+/**
+ * The last step before the link: if the campaign collects emails and this
+ * person hasn't given one yet, ask for it instead of sending the link, and
+ * remember that we're waiting (their reply is handled in processMessage).
+ * Someone who already gave their email gets the link straight away.
+ *
+ * Returns "delivered" when the link went out, "asked" when we asked for an
+ * email instead, so callers only schedule the follow-up after a delivery.
+ */
+async function revealOrAskForEmail(
+  channel: MessageChannel,
+  automation: RevealAutomation,
+  userId: string,
+  commenterName: string | null,
+  context: string
+): Promise<"delivered" | "asked"> {
+  if (!automation.collectEmail) {
+    await sendReveal(channel, automation, commenterName, context);
+    return "delivered";
+  }
+
+  const lead = await prisma.lead.findUnique({
+    where: {
+      automationId_igUserId: { automationId: automation.id, igUserId: userId },
+    },
+  });
+
+  if (lead?.status === "CAPTURED" && lead.email) {
+    await deliverToLead(
+      channel,
+      automation,
+      { id: lead.id, email: lead.email, productEmailedAt: lead.productEmailedAt },
+      commenterName,
+      context
+    );
+    return "delivered";
+  }
+
+  await channel.sendText(
+    renderMessageWithoutLink({
+      message: automation.emailPromptMessage?.trim() || DEFAULT_EMAIL_PROMPT,
+      commenterName,
+    })
+  );
+
+  // Recorded only after the prompt actually went out, so a failed send never
+  // leaves us "waiting" on an email the person was never asked for.
+  const now = new Date();
+  await prisma.lead.upsert({
+    where: {
+      automationId_igUserId: { automationId: automation.id, igUserId: userId },
+    },
+    create: {
+      workspaceId: automation.workspaceId,
+      automationId: automation.id,
+      instagramAccountId: automation.instagramAccountId,
+      igUserId: userId,
+      username: commenterName,
+      status: "AWAITING_EMAIL",
+      requestedAt: now,
+    },
+    update: {
+      status: "AWAITING_EMAIL",
+      requestedAt: now,
+      invalidReplies: 0,
+      ...(commenterName ? { username: commenterName } : {}),
+    },
+  });
+
+  return "asked";
 }
 
 async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
@@ -572,67 +769,20 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           automation.followPromptButtonLabel || "i'm following",
           `followcheck:${automation.id}`
         );
-      } else if (automation.trackedLinks.length > 0) {
-        // Try button template first; if Meta rejects it, fall back to inline links.
-        const bodyText =
-          renderMessageWithoutLink({
-            message: automation.dmMessage,
-            commenterName,
-          }) || "Here's your link:";
-        const buttons = buildLinkButtons(
-          automation.trackedLinks,
-          automation.linkButtonLabel
-        );
-
-        try {
-          await sendPrivateReplyWithLinkButton(
+      } else {
+        // The link itself — or, for an email-gated campaign, the question
+        // asking for their email. Either way it uses the comment's one
+        // private reply.
+        await revealOrAskForEmail(
+          privateReplyChannel(
             accessToken,
             automation.instagramAccount.instagramId,
-            commentId,
-            bodyText,
-            buttons
-          );
-        } catch (buttonError) {
-          // Only a template rejection is worth retrying as text. Anything else
-          // (closed window, comment already replied to) fails the same way and
-          // would replace the real error with a misleading one.
-          if (!isTemplateRejection(buttonError)) throw buttonError;
-
-          console.log(
-            "[DM Worker] Button template rejected, falling back to inline link:",
-            formatError(buttonError)
-          );
-          const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
-            commenterName,
-            automation.trackedLinks,
-            bodyText
-          );
-          try {
-            await sendPrivateReply(
-              accessToken,
-              automation.instagramAccount.instagramId,
-              commentId,
-              fallbackMessage
-            );
-          } catch {
-            // The first attempt consumed the comment's single private reply, so
-            // this one reports "invalid for a private reply" no matter what the
-            // underlying problem was. Surface the original rejection instead.
-            throw buttonError;
-          }
-        }
-      } else {
-        const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
-          commenterName,
-          trackedLinks: automation.trackedLinks,
-        });
-        await sendPrivateReply(
-          accessToken,
-          automation.instagramAccount.instagramId,
-          commentId,
-          dmMessage
+            commentId
+          ),
+          automation,
+          commenterId,
+          commenterName ?? null,
+          "comment"
         );
       }
 
@@ -795,33 +945,17 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   }
 
   try {
-    await sendRevealDirectMessage(
-      accessToken,
+    const outcome = await revealOrAskForEmail(
+      directChannel(accessToken, automation.instagramAccount.instagramId, userId),
       automation,
       userId,
       commenterName,
       "postback"
     );
-    // Optional appreciation follow-up: once the link has been delivered, send a
-    // short thank-you. It is scheduled as its own delayed job so it can go out
-    // some minutes later (followUpDelayMinutes) rather than immediately. The
-    // deterministic job id dedupes repeat button taps to one follow-up per user.
-    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-      const delayMs =
-        Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000;
-      await getDMQueue().add(
-        FOLLOWUP_JOB_NAME,
-        {
-          instagramAccountId: automation.instagramAccount.instagramId,
-          userId,
-          automationId: automation.id,
-          commenterName,
-        },
-        {
-          delay: delayMs,
-          jobId: `followup_${automation.id}_${userId}`,
-        }
-      );
+    // The thank-you follows the link, so it waits until the link actually
+    // went out — not when we've only asked for an email.
+    if (outcome === "delivered") {
+      await scheduleFollowUp(automation, userId, commenterName);
     }
     await prisma.dmLog.upsert({
       where: {
@@ -880,6 +1014,39 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 }
 
 /**
+ * Queue the optional appreciation follow-up after the link is delivered. It
+ * runs as its own delayed job so it can go out some minutes later
+ * (followUpDelayMinutes). The deterministic job id dedupes repeat deliveries
+ * to one follow-up per person.
+ */
+async function scheduleFollowUp(
+  automation: {
+    id: string;
+    followUpEnabled: boolean;
+    followUpMessage: string | null;
+    followUpDelayMinutes: number | null;
+    instagramAccount: { instagramId: string };
+  },
+  userId: string,
+  commenterName: string | null
+): Promise<void> {
+  if (!automation.followUpEnabled || !automation.followUpMessage?.trim()) return;
+  await getDMQueue().add(
+    FOLLOWUP_JOB_NAME,
+    {
+      instagramAccountId: automation.instagramAccount.instagramId,
+      userId,
+      automationId: automation.id,
+      commenterName,
+    },
+    {
+      delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
+      jobId: `followup_${automation.id}_${userId}`,
+    }
+  );
+}
+
+/**
  * Send the scheduled appreciation follow-up. Runs after its delay elapses.
  * Best-effort: if the message can't be delivered (e.g. the 24-hour messaging
  * window closed because the delay was long), it is logged, not retried forever.
@@ -927,6 +1094,183 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
   }
 }
 
+// Replies without an email that get a "that doesn't look like an email" nudge.
+// After this many, we stop answering so someone who just keeps chatting isn't
+// nagged — their messages go back to normal keyword handling.
+const MAX_INVALID_EMAIL_REPLIES = 2;
+// Instagram only lets us message someone within 24 hours of their last
+// message, so an older pending ask can't be answered anyway.
+const EMAIL_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * If this sender has a pending email request, treat their DM as the answer:
+ * capture the email and deliver the link, or nudge them to try again.
+ * Returns true when the message was handled here and must not also run
+ * through keyword triggers.
+ */
+async function handleEmailReply(job: Job<ProcessMessageJob>): Promise<boolean> {
+  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  const lead = await prisma.lead.findFirst({
+    where: {
+      igUserId: senderId,
+      instagramAccount: { instagramId: instagramAccountId },
+      automation: { isActive: true, collectEmail: true },
+      OR: [
+        {
+          status: "AWAITING_EMAIL",
+          requestedAt: { gte: new Date(Date.now() - EMAIL_REPLY_WINDOW_MS) },
+          invalidReplies: { lt: MAX_INVALID_EMAIL_REPLIES },
+        },
+        // A retry of the job that already captured this email: finish the
+        // delivery rather than losing it to the keyword path.
+        { captureMessageId: messageId },
+      ],
+    },
+    orderBy: { requestedAt: "desc" },
+    include: {
+      automation: {
+        include: {
+          instagramAccount: true,
+          trackedLinks: {
+            select: { slug: true, label: true, destinationUrl: true },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      },
+    },
+  });
+
+  if (!lead || !lead.automation.instagramAccount.accessToken) return false;
+  const automation = lead.automation;
+  const dedupeId = `dm:${messageId}`;
+
+  const existingLog = await prisma.dmLog.findUnique({
+    where: {
+      automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+    },
+  });
+  // This exact message was already answered (it may even be the keyword DM
+  // that triggered the question in the first place).
+  if (existingLog?.status === "SENT") return true;
+
+  let accessToken: string;
+  try {
+    accessToken = decryptToken(automation.instagramAccount.accessToken);
+  } catch {
+    return false;
+  }
+
+  const channel = directChannel(
+    accessToken,
+    automation.instagramAccount.instagramId,
+    senderId
+  );
+
+  const email =
+    lead.captureMessageId === messageId && lead.email
+      ? lead.email
+      : extractEmail(messageText);
+
+  if (!email) {
+    try {
+      await channel.sendText(EMAIL_RETRY_MESSAGE);
+    } catch (error) {
+      console.log(
+        "[DM Worker] Failed to send email retry prompt:",
+        formatError(error)
+      );
+    }
+    await prisma.lead.update({
+      where: { id: lead.id },
+      data: { invalidReplies: { increment: 1 } },
+    });
+    return true;
+  }
+
+  const username =
+    lead.username ?? (await getMessagingUsername(accessToken, senderId));
+
+  const captured = await prisma.lead.update({
+    where: { id: lead.id },
+    data: {
+      email,
+      status: "CAPTURED",
+      capturedAt: lead.capturedAt ?? new Date(),
+      captureMessageId: messageId,
+      ...(username ? { username } : {}),
+    },
+  });
+
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: senderId,
+    commenterName: username,
+    commentText: messageText,
+    commentId: dedupeId,
+  };
+
+  const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+  if (!usage.allowed) {
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+      },
+      create: {
+        ...logBase,
+        status: "SKIPPED_PLAN_LIMIT",
+        errorMessage: `Monthly DM limit reached (${usage.limit})`,
+      },
+      update: {
+        status: "SKIPPED_PLAN_LIMIT",
+        errorMessage: `Monthly DM limit reached (${usage.limit})`,
+      },
+    });
+    return true;
+  }
+
+  try {
+    await deliverToLead(
+      channel,
+      automation,
+      { id: captured.id, email, productEmailedAt: captured.productEmailedAt },
+      username,
+      "email capture"
+    );
+    await scheduleFollowUp(automation, senderId, username);
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+      },
+      create: { ...logBase, status: "SENT", dmSentAt: new Date() },
+      update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
+    });
+  } catch (error) {
+    await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+      },
+      create: {
+        ...logBase,
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+      },
+      update: {
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+      },
+    });
+    throw error;
+  }
+
+  return true;
+}
+
 /**
  * Reply to an inbound DM whose text matches a campaign's keywords.
  *
@@ -936,38 +1280,72 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * Dedup is per inbound message id, so each message triggers at most one reply.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
-  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  const { instagramAccountId, messageId, messageText, senderId, storyId } =
+    job.data;
 
-  const automations = await prisma.automation.findMany({
-    where: {
-      dmTriggerEnabled: true,
-      isActive: true,
-      instagramAccount: { instagramId: instagramAccountId },
+  // A reply to "what's your email?" is handled first. It is the answer to a
+  // question we asked, not a new keyword trigger.
+  if (await handleEmailReply(job)) return;
+
+  const include = {
+    instagramAccount: true,
+    workspace: true,
+    trackedLinks: {
+      select: { slug: true, label: true, destinationUrl: true },
+      orderBy: { createdAt: "asc" },
     },
-    include: {
-      instagramAccount: true,
-      workspace: true,
-      trackedLinks: {
-        select: { slug: true, label: true, destinationUrl: true },
-        orderBy: { createdAt: "asc" },
+  } satisfies Prisma.AutomationInclude;
+
+  const matches = (automation: {
+    matchAnyWord: boolean;
+    keywords: string[];
+    wholeWordMatch: boolean;
+  }) =>
+    automation.matchAnyWord
+      ? { matched: true, matchedKeyword: null }
+      : matchKeywords(messageText, automation.keywords, automation.wholeWordMatch);
+
+  // A story reply is answered by the campaigns targeting that story. Only if
+  // none of them match does it fall through to the general DM-keyword
+  // campaigns — so one reply never triggers both a story and a DM campaign.
+  let candidates: {
+    automation: Prisma.AutomationGetPayload<{ include: typeof include }>;
+    matchResult: { matched: boolean; matchedKeyword: string | null };
+  }[] = [];
+
+  if (storyId) {
+    const storyAutomations = await prisma.automation.findMany({
+      where: {
+        storyIds: { has: storyId },
+        isActive: true,
+        instagramAccount: { instagramId: instagramAccountId },
       },
-    },
-    orderBy: { createdAt: "asc" },
-  });
+      include,
+      orderBy: { createdAt: "asc" },
+    });
+    candidates = storyAutomations
+      .map((automation) => ({ automation, matchResult: matches(automation) }))
+      .filter((c) => c.matchResult.matched);
+  }
+
+  if (candidates.length === 0) {
+    const automations = await prisma.automation.findMany({
+      where: {
+        dmTriggerEnabled: true,
+        isActive: true,
+        instagramAccount: { instagramId: instagramAccountId },
+      },
+      include,
+      orderBy: { createdAt: "asc" },
+    });
+    candidates = automations
+      .map((automation) => ({ automation, matchResult: matches(automation) }))
+      .filter((c) => c.matchResult.matched);
+  }
 
   const dedupeId = `dm:${messageId}`;
 
-  for (const automation of automations) {
-    const matchResult = automation.matchAnyWord
-      ? { matched: true, matchedKeyword: null }
-      : matchKeywords(
-          messageText,
-          automation.keywords,
-          automation.wholeWordMatch
-        );
-
-    if (!matchResult.matched) continue;
-
+  for (const { automation, matchResult } of candidates) {
     const existingLog = await prisma.dmLog.findUnique({
       where: {
         automationId_commentId: {
@@ -1101,8 +1479,12 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           `followcheck:${automation.id}`
         );
       } else {
-        await sendRevealDirectMessage(
-          accessToken,
+        const outcome = await revealOrAskForEmail(
+          directChannel(
+            accessToken,
+            automation.instagramAccount.instagramId,
+            senderId
+          ),
           automation,
           senderId,
           commenterName,
@@ -1111,21 +1493,9 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
         // The link has been delivered, so the appreciation follow-up applies
         // here exactly as it does after a button tap. Not scheduled behind the
-        // follow prompt — no link went out yet in that branch.
-        if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              userId: senderId,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
+        // follow prompt or the email question — no link went out yet there.
+        if (outcome === "delivered") {
+          await scheduleFollowUp(automation, senderId, commenterName);
         }
       }
 

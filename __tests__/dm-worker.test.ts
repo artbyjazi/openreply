@@ -15,6 +15,8 @@ const {
   mockQueueAdd,
   mockReserveWorkspaceDMSend,
   mockReleaseWorkspaceDMReservation,
+  mockSendProductEmail,
+  mockGetMessagingUsername,
 } = vi.hoisted(() => ({
   mockPrisma: {
     automation: {
@@ -34,6 +36,12 @@ const {
     operationalEvent: {
       create: vi.fn(),
     },
+    lead: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      upsert: vi.fn(),
+      update: vi.fn(),
+    },
   },
   mockSendPrivateReply: vi.fn(),
   mockSendPrivateReplyWithLinkButton: vi.fn(),
@@ -48,6 +56,8 @@ const {
   mockQueueAdd: vi.fn(),
   mockReserveWorkspaceDMSend: vi.fn(),
   mockReleaseWorkspaceDMReservation: vi.fn(),
+  mockSendProductEmail: vi.fn(),
+  mockGetMessagingUsername: vi.fn(),
 }));
 
 vi.mock("@/lib/db/client", () => ({
@@ -59,6 +69,7 @@ vi.mock("@/lib/meta/client", () => ({
   sendPrivateReplyWithLinkButton: mockSendPrivateReplyWithLinkButton,
   sendPrivateReplyWithButton: mockSendPrivateReplyWithButton,
   getUserFollowStatus: mockGetUserFollowStatus,
+  getMessagingUsername: mockGetMessagingUsername,
   sendDirectMessageWithButton: mockSendDirectMessageWithButton,
   sendDirectMessage: mockSendDirectMessage,
   sendDirectMessageWithLinkButton: mockSendDirectMessageWithLinkButton,
@@ -82,6 +93,11 @@ vi.mock("@/lib/meta/client", () => ({
   RateLimitError: class RateLimitError extends Error {
     name = "RateLimitError";
   },
+}));
+
+vi.mock("@/lib/email/lead-email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/email/lead-email")>()),
+  sendProductEmail: mockSendProductEmail,
 }));
 
 vi.mock("@/lib/meta/oauth", () => ({
@@ -273,6 +289,18 @@ beforeEach(() => {
     message_id: "msg_006",
   });
   mockGetUserFollowStatus.mockResolvedValue(true);
+  mockPrisma.lead.findFirst.mockResolvedValue(null);
+  mockPrisma.lead.findUnique.mockResolvedValue(null);
+  mockPrisma.lead.upsert.mockResolvedValue({});
+  mockPrisma.lead.update.mockImplementation(
+    async (args: { data: Record<string, unknown> }) => ({
+      id: "lead_1",
+      productEmailedAt: null,
+      ...args.data,
+    })
+  );
+  mockSendProductEmail.mockResolvedValue(undefined);
+  mockGetMessagingUsername.mockResolvedValue(null);
 });
 
 describe("DM Worker — Full Pipeline", () => {
@@ -1083,6 +1111,381 @@ describe("DM Worker — DM keyword trigger", () => {
       expect.objectContaining({
         create: expect.objectContaining({ status: "FAILED" }),
       })
+    );
+  });
+});
+
+describe("DM Worker — email capture", () => {
+  const emailAutomation = {
+    ...mockAutomation,
+    dmTriggerEnabled: true,
+    requireFollow: false,
+    followPromptMessage: null,
+    followPromptButtonLabel: null,
+    followUpEnabled: false,
+    followUpMessage: null,
+    followUpDelayMinutes: 0,
+    collectEmail: true,
+    emailPromptMessage: "Drop your email {username} and I'll send it",
+    emailDelivery: "DM",
+    emailSubject: null,
+  };
+
+  function messageJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_reply",
+        messageText: "sure, it's Jane.Doe@Example.com thanks!",
+        senderId: "commenter_999",
+        ...data,
+      },
+      id: "message_job_002",
+      attemptsMade: 0,
+    };
+  }
+
+  function awaitingLead(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "lead_1",
+      igUserId: "commenter_999",
+      username: "commenter_user",
+      email: null,
+      status: "AWAITING_EMAIL",
+      invalidReplies: 0,
+      capturedAt: null,
+      captureMessageId: null,
+      productEmailedAt: null,
+      automation: emailAutomation,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    mockPrisma.automation.findMany.mockResolvedValue([emailAutomation]);
+  });
+
+  it("asks for an email instead of sending the link on a matching comment", async () => {
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Drop your email commenter_user and I'll send it"
+    );
+    expect(mockSendPrivateReplyWithLinkButton).not.toHaveBeenCalled();
+    expect(mockPrisma.lead.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_igUserId: {
+            automationId: "auto_789",
+            igUserId: "commenter_999",
+          },
+        },
+        create: expect.objectContaining({
+          status: "AWAITING_EMAIL",
+          username: "commenter_user",
+          workspaceId: "workspace_123",
+        }),
+      })
+    );
+  });
+
+  it("does not record a pending lead when the question fails to send", async () => {
+    mockSendPrivateReply.mockRejectedValue(new Error("Meta is down"));
+
+    const processor = getProcessor();
+    await expect(processor(createMockJob())).rejects.toThrow("Meta is down");
+    expect(mockPrisma.lead.upsert).not.toHaveBeenCalled();
+  });
+
+  it("sends the link straight away to someone who already gave their email", async () => {
+    mockPrisma.lead.findUnique.mockResolvedValue({
+      id: "lead_1",
+      status: "CAPTURED",
+      email: "jane@example.com",
+      productEmailedAt: null,
+    });
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "comment_555",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.lead.upsert).not.toHaveBeenCalled();
+  });
+
+  it("captures the email from a reply and delivers the link in the DM", async () => {
+    mockPrisma.lead.findFirst.mockResolvedValue(awaitingLead());
+
+    const processor = getProcessor();
+    await processor(messageJob());
+
+    expect(mockPrisma.lead.update).toHaveBeenCalledWith({
+      where: { id: "lead_1" },
+      data: expect.objectContaining({
+        email: "jane.doe@example.com",
+        status: "CAPTURED",
+        captureMessageId: "mid_reply",
+      }),
+    });
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockSendProductEmail).not.toHaveBeenCalled();
+    // The reply is the answer to our question, not a fresh keyword trigger.
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          commentId: "dm:mid_reply",
+          status: "SENT",
+        }),
+      })
+    );
+  });
+
+  it("emails the link and confirms in the DM when delivery is by email", async () => {
+    mockPrisma.lead.findFirst.mockResolvedValue(
+      awaitingLead({
+        automation: {
+          ...emailAutomation,
+          emailDelivery: "EMAIL",
+          emailSubject: "Your guide, {username}",
+        },
+      })
+    );
+
+    const processor = getProcessor();
+    await processor(messageJob());
+
+    expect(mockSendProductEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "jane.doe@example.com",
+        subject: "Your guide, commenter_user",
+        body: "Hey commenter_user! Here is the link: https://example.com",
+      })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage.mock.calls[0][3]).toContain(
+      "jane.doe@example.com"
+    );
+    expect(mockPrisma.lead.update).toHaveBeenCalledWith({
+      where: { id: "lead_1" },
+      data: expect.objectContaining({ productEmailedAt: expect.any(Date) }),
+    });
+  });
+
+  it("falls back to the DM link when the email can't be sent", async () => {
+    mockSendProductEmail.mockRejectedValue(new Error("Resend rejected"));
+    mockPrisma.lead.findFirst.mockResolvedValue(
+      awaitingLead({
+        automation: { ...emailAutomation, emailDelivery: "EMAIL" },
+      })
+    );
+
+    const processor = getProcessor();
+    await processor(messageJob());
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+    expect(mockPrisma.lead.update).toHaveBeenCalledWith({
+      where: { id: "lead_1" },
+      data: { productEmailError: "Resend rejected" },
+    });
+  });
+
+  it("does not email twice when a retried job finds the lead already emailed", async () => {
+    mockPrisma.lead.findFirst.mockResolvedValue(
+      awaitingLead({
+        status: "CAPTURED",
+        email: "jane.doe@example.com",
+        captureMessageId: "mid_reply",
+        capturedAt: new Date(),
+        automation: { ...emailAutomation, emailDelivery: "BOTH" },
+      })
+    );
+    mockPrisma.lead.update.mockResolvedValue({
+      id: "lead_1",
+      productEmailedAt: new Date(),
+    });
+
+    const processor = getProcessor();
+    await processor(messageJob());
+
+    expect(mockSendProductEmail).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+  });
+
+  it("nudges for a valid email when the reply has none", async () => {
+    mockPrisma.lead.findFirst.mockResolvedValue(awaitingLead());
+
+    const processor = getProcessor();
+    await processor(messageJob({ messageText: "what do you mean?" }));
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      expect.stringContaining("doesn't look like an email")
+    );
+    expect(mockPrisma.lead.update).toHaveBeenCalledWith({
+      where: { id: "lead_1" },
+      data: { invalidReplies: { increment: 1 } },
+    });
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
+  });
+
+  it("only looks for pending asks that are recent and not exhausted", async () => {
+    const processor = getProcessor();
+    await processor(messageJob());
+
+    const where = mockPrisma.lead.findFirst.mock.calls[0][0].where;
+    expect(where.automation).toEqual({ isActive: true, collectEmail: true });
+    expect(where.OR[0]).toEqual(
+      expect.objectContaining({
+        status: "AWAITING_EMAIL",
+        invalidReplies: { lt: 2 },
+        requestedAt: { gte: expect.any(Date) },
+      })
+    );
+    expect(where.OR[1]).toEqual({ captureMessageId: "mid_reply" });
+    // Nothing pending → normal keyword handling.
+    expect(mockPrisma.automation.findMany).toHaveBeenCalled();
+  });
+
+  it("asks for an email after a button tap and holds the follow-up", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...emailAutomation,
+      followUpEnabled: true,
+      followUpMessage: "thanks!",
+    });
+
+    const processor = getProcessor();
+    await processor(createMockPostbackJob());
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Drop your email commenter_user and I'll send it"
+    );
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+});
+
+describe("DM Worker — story replies", () => {
+  const storyAutomation = {
+    ...mockAutomation,
+    id: "auto_story",
+    postId: null,
+    storyIds: ["story_123"],
+    dmTriggerEnabled: false,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+  const dmAutomation = {
+    ...mockAutomation,
+    id: "auto_dm",
+    dmTriggerEnabled: true,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+
+  function storyReplyJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_story",
+        messageText: "LINK",
+        senderId: "commenter_999",
+        storyId: "story_123",
+        ...data,
+      },
+      id: "message_job_story",
+      attemptsMade: 0,
+    };
+  }
+
+  it("answers a story reply with the campaign for that story only", async () => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [storyAutomation] : [dmAutomation]
+    );
+
+    const processor = getProcessor();
+    await processor(storyReplyJob());
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ storyIds: { has: "story_123" }, isActive: true })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: {
+            automationId: "auto_story",
+            commentId: "dm:mid_story",
+          },
+        },
+      })
+    );
+  });
+
+  it("falls back to DM-keyword campaigns when no story campaign matches", async () => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [] : [dmAutomation]
+    );
+
+    const processor = getProcessor();
+    await processor(storyReplyJob());
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: {
+            automationId: "auto_dm",
+            commentId: "dm:mid_story",
+          },
+        },
+      })
+    );
+  });
+
+  it("does not look up story campaigns for a plain DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([dmAutomation]);
+
+    const processor = getProcessor();
+    await processor(storyReplyJob({ storyId: undefined }));
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ dmTriggerEnabled: true })
     );
   });
 });
