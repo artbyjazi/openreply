@@ -503,9 +503,9 @@ export default function CampaignsPage() {
 
       {/* Campaign cards */}
       {filtered.length > 0 && (
-        <ul className="grid gap-3 lg:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {filtered.map((auto) => (
-            <li key={auto.id}>
+            <li key={auto.id} className="min-w-0">
               <CampaignCard
                 campaign={auto}
                 thumb={auto.postId ? thumbnails[auto.postId] : undefined}
@@ -685,7 +685,7 @@ function CampaignCard({
   const hiddenKeywords = auto.keywords.length - shownKeywords.length;
 
   return (
-    <article className="card relative h-full p-3 transition-colors hover:border-border-hover sm:p-5">
+    <article className="card relative h-full min-w-0 p-3 transition-colors hover:border-border-hover sm:p-5">
       <div className="flex items-center gap-3 sm:items-start sm:gap-4">
         <CampaignThumb
           campaign={auto}

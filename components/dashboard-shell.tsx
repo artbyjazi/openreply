@@ -31,7 +31,7 @@ export default function DashboardShell({
             instagramAccountCount={instagramAccountCount}
           />
           {/* Bottom padding clears the phone tab bar. */}
-          <div className="mx-auto max-w-6xl px-4 pt-5 pb-28 sm:pt-6 lg:px-8 lg:pb-10">
+          <div className="mx-auto min-w-0 max-w-6xl px-4 pt-5 pb-28 sm:pt-6 lg:px-8 lg:pb-10">
             {children}
           </div>
         </main>
