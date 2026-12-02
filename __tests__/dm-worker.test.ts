@@ -1392,3 +1392,100 @@ describe("DM Worker — email capture", () => {
     expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 });
+
+describe("DM Worker — story replies", () => {
+  const storyAutomation = {
+    ...mockAutomation,
+    id: "auto_story",
+    postId: null,
+    storyIds: ["story_123"],
+    dmTriggerEnabled: false,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+  const dmAutomation = {
+    ...mockAutomation,
+    id: "auto_dm",
+    dmTriggerEnabled: true,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+
+  function storyReplyJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_story",
+        messageText: "LINK",
+        senderId: "commenter_999",
+        storyId: "story_123",
+        ...data,
+      },
+      id: "message_job_story",
+      attemptsMade: 0,
+    };
+  }
+
+  it("answers a story reply with the campaign for that story only", async () => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [storyAutomation] : [dmAutomation]
+    );
+
+    const processor = getProcessor();
+    await processor(storyReplyJob());
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ storyIds: { has: "story_123" }, isActive: true })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: {
+            automationId: "auto_story",
+            commentId: "dm:mid_story",
+          },
+        },
+      })
+    );
+  });
+
+  it("falls back to DM-keyword campaigns when no story campaign matches", async () => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [] : [dmAutomation]
+    );
+
+    const processor = getProcessor();
+    await processor(storyReplyJob());
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: {
+            automationId: "auto_dm",
+            commentId: "dm:mid_story",
+          },
+        },
+      })
+    );
+  });
+
+  it("does not look up story campaigns for a plain DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([dmAutomation]);
+
+    const processor = getProcessor();
+    await processor(storyReplyJob({ storyId: undefined }));
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ dmTriggerEnabled: true })
+    );
+  });
+});

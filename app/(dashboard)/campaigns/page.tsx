@@ -20,6 +20,7 @@ interface Campaign {
   postUrl: string | null;
   pendingNextReel: boolean;
   matchAnyPost: boolean;
+  storyIds?: string[];
   keywords: string[];
   matchAnyWord: boolean;
   dmMessage: string;
@@ -255,6 +256,7 @@ export default function CampaignsPage() {
           postUrl: specific ? auto.postUrl : null,
           matchAnyPost: auto.matchAnyPost,
           pendingNextReel: auto.pendingNextReel,
+          storyIds: auto.storyIds ?? [],
           matchAnyWord: auto.matchAnyWord,
           keywords: auto.keywords,
           dmMessage: auto.dmMessage,
@@ -471,6 +473,11 @@ export default function CampaignsPage() {
                   {auto.requireFollow && (
                     <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
                       Follow gate
+                    </span>
+                  )}
+                  {(auto.storyIds?.length ?? 0) > 0 && (
+                    <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+                      Story replies
                     </span>
                   )}
                   {auto.collectEmail && (

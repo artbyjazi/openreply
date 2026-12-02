@@ -55,12 +55,14 @@ export interface ProcessFollowUpJob {
 }
 
 // An inbound DM from a user. Campaigns with `dmTriggerEnabled` whose keywords
-// match the text reply to the sender.
+// match the text reply to the sender. When the DM is a reply to a story,
+// `storyId` lets campaigns targeting that story answer it first.
 export interface ProcessMessageJob {
   instagramAccountId: string;
   messageId: string;
   messageText: string;
   senderId: string;
+  storyId?: string;
 }
 
 export type DmQueueJob =

@@ -27,7 +27,7 @@ import {
   sendPrivateReplyWithLinkButton,
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
-import type { EmailDelivery } from "@/app/generated/prisma/client";
+import type { EmailDelivery, Prisma } from "@/app/generated/prisma/client";
 import {
   DEFAULT_EMAIL_PROMPT,
   DEFAULT_EMAIL_SUBJECT,
@@ -1280,42 +1280,72 @@ async function handleEmailReply(job: Job<ProcessMessageJob>): Promise<boolean> {
  * Dedup is per inbound message id, so each message triggers at most one reply.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
-  const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  const { instagramAccountId, messageId, messageText, senderId, storyId } =
+    job.data;
 
   // A reply to "what's your email?" is handled first. It is the answer to a
   // question we asked, not a new keyword trigger.
   if (await handleEmailReply(job)) return;
 
-  const automations = await prisma.automation.findMany({
-    where: {
-      dmTriggerEnabled: true,
-      isActive: true,
-      instagramAccount: { instagramId: instagramAccountId },
+  const include = {
+    instagramAccount: true,
+    workspace: true,
+    trackedLinks: {
+      select: { slug: true, label: true, destinationUrl: true },
+      orderBy: { createdAt: "asc" },
     },
-    include: {
-      instagramAccount: true,
-      workspace: true,
-      trackedLinks: {
-        select: { slug: true, label: true, destinationUrl: true },
-        orderBy: { createdAt: "asc" },
+  } satisfies Prisma.AutomationInclude;
+
+  const matches = (automation: {
+    matchAnyWord: boolean;
+    keywords: string[];
+    wholeWordMatch: boolean;
+  }) =>
+    automation.matchAnyWord
+      ? { matched: true, matchedKeyword: null }
+      : matchKeywords(messageText, automation.keywords, automation.wholeWordMatch);
+
+  // A story reply is answered by the campaigns targeting that story. Only if
+  // none of them match does it fall through to the general DM-keyword
+  // campaigns — so one reply never triggers both a story and a DM campaign.
+  let candidates: {
+    automation: Prisma.AutomationGetPayload<{ include: typeof include }>;
+    matchResult: { matched: boolean; matchedKeyword: string | null };
+  }[] = [];
+
+  if (storyId) {
+    const storyAutomations = await prisma.automation.findMany({
+      where: {
+        storyIds: { has: storyId },
+        isActive: true,
+        instagramAccount: { instagramId: instagramAccountId },
       },
-    },
-    orderBy: { createdAt: "asc" },
-  });
+      include,
+      orderBy: { createdAt: "asc" },
+    });
+    candidates = storyAutomations
+      .map((automation) => ({ automation, matchResult: matches(automation) }))
+      .filter((c) => c.matchResult.matched);
+  }
+
+  if (candidates.length === 0) {
+    const automations = await prisma.automation.findMany({
+      where: {
+        dmTriggerEnabled: true,
+        isActive: true,
+        instagramAccount: { instagramId: instagramAccountId },
+      },
+      include,
+      orderBy: { createdAt: "asc" },
+    });
+    candidates = automations
+      .map((automation) => ({ automation, matchResult: matches(automation) }))
+      .filter((c) => c.matchResult.matched);
+  }
 
   const dedupeId = `dm:${messageId}`;
 
-  for (const automation of automations) {
-    const matchResult = automation.matchAnyWord
-      ? { matched: true, matchedKeyword: null }
-      : matchKeywords(
-          messageText,
-          automation.keywords,
-          automation.wholeWordMatch
-        );
-
-    if (!matchResult.matched) continue;
-
+  for (const { automation, matchResult } of candidates) {
     const existingLog = await prisma.dmLog.findUnique({
       where: {
         automationId_commentId: {

@@ -23,6 +23,7 @@ interface Campaign {
   keywords: string[];
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
+  storyIds?: string[];
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -155,13 +156,19 @@ export default function CampaignDetailPage() {
   const hasLink = Boolean(campaign.trackedLinks?.[0]?.destinationUrl);
   const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
 
-  const trigger = campaign.matchAnyPost
-    ? "Any post or reel"
-    : campaign.pendingNextReel
-      ? "Your next reel"
-      : "A specific post or reel";
+  const storyCount = campaign.storyIds?.length ?? 0;
+  const isStory = storyCount > 0;
+  const trigger = isStory
+    ? `Replies to ${storyCount} selected ${storyCount === 1 ? "story" : "stories"}`
+    : campaign.matchAnyPost
+      ? "Any post or reel"
+      : campaign.pendingNextReel
+        ? "Your next reel"
+        : "A specific post or reel";
   const matchText = campaign.matchAnyWord
-    ? "Any comment"
+    ? isStory
+      ? "Any reply"
+      : "Any comment"
     : campaign.keywords.join(", ") || "No keywords";
 
   const metrics = [
@@ -196,7 +203,7 @@ export default function CampaignDetailPage() {
           </span>
         </div>
 
-        <Summary title="When someone comments on">
+        <Summary title={isStory ? "When someone" : "When someone comments on"}>
           <div className="flex items-center gap-3">
             {postThumb ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -207,14 +214,18 @@ export default function CampaignDetailPage() {
               />
             ) : (
               <div className="grid h-14 w-14 place-items-center rounded bg-surface-hover text-[10px] text-muted">
-                {campaign.matchAnyPost || campaign.pendingNextReel ? "Any" : "Post"}
+                {isStory
+                  ? "Story"
+                  : campaign.matchAnyPost || campaign.pendingNextReel
+                    ? "Any"
+                    : "Post"}
               </div>
             )}
             <span className="text-sm text-foreground">{trigger}</span>
           </div>
         </Summary>
 
-        <Summary title="And this comment has">
+        <Summary title={isStory ? "And their reply has" : "And this comment has"}>
           <FieldBox>{matchText}</FieldBox>
           {campaign.dmTriggerEnabled && (
             <p className="text-xs text-muted">
@@ -367,6 +378,7 @@ export default function CampaignDetailPage() {
             caption=""
             sampleComment={campaign.matchAnyWord ? "nice!" : campaign.keywords[0] ?? "LINK"}
             dmTriggerEnabled={campaign.dmTriggerEnabled}
+            storyMode={isStory}
             publicReplyEnabled={campaign.publicReplyEnabled}
             publicReplyMessage={publicReplies[0] ?? ""}
             openingDmEnabled={campaign.openingDmEnabled}

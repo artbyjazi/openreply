@@ -72,6 +72,8 @@ interface WebhookEntry {
       is_deleted?: boolean;
       is_unsupported?: boolean;
       attachments?: Array<{ type?: string }>;
+      // Present when the message is a reply to one of the account's stories.
+      reply_to?: { mid?: string; story?: { id?: string; url?: string } };
     };
   }>;
 }
@@ -81,6 +83,8 @@ export interface WebhookMessageEvent {
   messageId: string;
   messageText: string;
   senderId: string;
+  /** Set when this DM is a reply to one of the account's stories. */
+  storyId?: string;
 }
 
 export interface WebhookPostbackEvent {
@@ -209,11 +213,13 @@ export function parseMessageEvents(
       // Ignore anything the connected account sent to itself.
       if (senderId === accountId) continue;
 
+      const storyId = message.reply_to?.story?.id;
       events.push({
         instagramAccountId: accountId,
         messageId,
         messageText: text,
         senderId,
+        ...(storyId ? { storyId } : {}),
       });
     }
   }

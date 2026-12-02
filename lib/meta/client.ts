@@ -580,6 +580,34 @@ export async function getUserInfo(accessToken: string): Promise<InstagramUser> {
   return handleResponse<InstagramUser>(response);
 }
 
+export interface InstagramStory {
+  id: string;
+  media_type: string;
+  media_url?: string;
+  thumbnail_url?: string;
+  permalink?: string;
+  timestamp: string;
+}
+
+/**
+ * The account's currently live stories (Instagram only returns stories from
+ * the last 24 hours). Used by the campaign builder's story picker.
+ */
+export async function getActiveStories(
+  accessToken: string
+): Promise<InstagramStory[]> {
+  const url = new URL(`${instagramGraphBase()}/me/stories`);
+  url.searchParams.set(
+    "fields",
+    "id,media_type,media_url,thumbnail_url,permalink,timestamp"
+  );
+  url.searchParams.set("access_token", accessToken);
+
+  const response = await fetch(url.toString());
+  const data = await handleResponse<{ data?: InstagramStory[] }>(response);
+  return data.data ?? [];
+}
+
 const MEDIA_FIELDS =
   "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,permalink,like_count,comments_count";
 

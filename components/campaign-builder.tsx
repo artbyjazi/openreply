@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
+import StoryPicker from "@/components/story-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import {
@@ -24,7 +25,7 @@ import {
   type ImportRow,
 } from "@/lib/import-queue";
 
-type TriggerScope = "specific" | "any" | "next";
+type TriggerScope = "specific" | "any" | "next" | "story";
 type MatchMode = "specific" | "any";
 type EmailDelivery = "DM" | "EMAIL" | "BOTH";
 
@@ -41,6 +42,7 @@ interface LoadedCampaign {
   keywords: string[];
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
+  storyIds?: string[];
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -157,6 +159,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [postUrl, setPostUrl] = useState<string | null>(null);
   const [postThumb, setPostThumb] = useState<string | null>(null);
   const [postCaption, setPostCaption] = useState("");
+  const [storyIds, setStoryIds] = useState<string[]>([]);
 
   // Post IDs already tied to another automation on this account, so the picker
   // can flag them and the user knows not to double-assign. Maps postId ->
@@ -264,8 +267,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setName(c.name);
         setSelectedAccountId(c.instagramAccountId);
         setTriggerScope(
-          c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
+          c.storyIds?.length
+            ? "story"
+            : c.matchAnyPost
+              ? "any"
+              : c.pendingNextReel
+                ? "next"
+                : "specific"
         );
+        setStoryIds(c.storyIds ?? []);
         setPostId(c.postId);
         setPostUrl(c.postUrl);
         setMatchMode(c.matchAnyWord ? "any" : "specific");
@@ -382,6 +392,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
   const username =
     accounts.find((a) => a.id === selectedAccountId)?.username ?? "yourbrand";
+  const isStory = triggerScope === "story";
 
   function handlePostSelect(
     id: string,
@@ -405,10 +416,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (!selectedAccountId) return setError("Connect an Instagram account first.");
     if (triggerScope === "specific" && !postId)
       return setError("Pick a post or reel to trigger the campaign.");
+    if (triggerScope === "story" && storyIds.length === 0)
+      return setError("Pick at least one story to trigger the campaign.");
     if (matchMode === "specific" && keywords.length === 0)
       return setError("Add at least one keyword, or switch to any word.");
     if (!dmMessage.trim()) return setError("Add the DM with the link.");
-    if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
+    if (
+      !isStory &&
+      openingDmEnabled &&
+      (!openingDmMessage.trim() || !openingDmButtonLabel.trim())
+    )
       return setError("Your opening DM needs a message and a button label.");
 
     setSaving(true);
@@ -420,17 +437,22 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       postUrl: triggerScope === "specific" ? postUrl : null,
       matchAnyPost: triggerScope === "any",
       pendingNextReel: triggerScope === "next",
+      storyIds: triggerScope === "story" ? storyIds : [],
       matchAnyWord: matchMode === "any",
       keywords: matchMode === "any" ? [] : keywords,
       dmTriggerEnabled,
       dmMessage,
-      openingDmEnabled,
-      openingDmMessage: openingDmEnabled ? openingDmMessage : null,
-      openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
-      publicReplyEnabled,
-      publicReplyMessages: publicReplyEnabled
-        ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
-        : [],
+      // A story reply opens the conversation itself, and there's no comment
+      // to answer publicly, so neither step applies to story campaigns.
+      openingDmEnabled: isStory ? false : openingDmEnabled,
+      openingDmMessage: !isStory && openingDmEnabled ? openingDmMessage : null,
+      openingDmButtonLabel:
+        !isStory && openingDmEnabled ? openingDmButtonLabel : null,
+      publicReplyEnabled: isStory ? false : publicReplyEnabled,
+      publicReplyMessages:
+        !isStory && publicReplyEnabled
+          ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
+          : [],
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
@@ -677,6 +699,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   setPostId(null);
                   setPostUrl(null);
                   setPostThumb(null);
+                  setStoryIds([]);
                 }}
                 includeAll={false}
                 label="Instagram account"
@@ -685,12 +708,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </div>
 
-        <Section title="When someone comments on">
+        <Section title="When someone">
           <Radio
             checked={triggerScope === "specific"}
             onSelect={() => setTriggerScope("specific")}
           >
-            a specific post or reel
+            comments on a specific post or reel
           </Radio>
           {triggerScope === "specific" && (
             <div className="rounded-lg border border-border p-2">
@@ -706,17 +729,35 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             checked={triggerScope === "any"}
             onSelect={() => setTriggerScope("any")}
           >
-            any post or reel
+            comments on any post or reel
           </Radio>
           <Radio
             checked={triggerScope === "next"}
             onSelect={() => setTriggerScope("next")}
           >
-            next post or reel
+            comments on your next post or reel
           </Radio>
+          <Radio
+            checked={triggerScope === "story"}
+            onSelect={() => setTriggerScope("story")}
+          >
+            replies to a story
+          </Radio>
+          {triggerScope === "story" && (
+            <div className="space-y-2 rounded-lg border border-border p-2">
+              <StoryPicker
+                selectedIds={storyIds}
+                instagramAccountId={selectedAccountId}
+                onChange={setStoryIds}
+              />
+              <p className="px-1 text-xs text-muted">
+                Pick one or more. Only live stories (last 24 hours) are listed.
+              </p>
+            </div>
+          )}
         </Section>
 
-        <Section title="And this comment has">
+        <Section title={isStory ? "And their reply has" : "And this comment has"}>
           <Radio
             checked={matchMode === "specific"}
             onSelect={() => setMatchMode("specific")}
@@ -757,6 +798,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 : "A DM containing any of these words gets the same reply, no comment needed."}
             </p>
           )}
+          {!isStory && (
+          <>
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
             <span className="text-sm text-foreground">
               reply to their comments under the post
@@ -814,9 +857,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </p>
             </div>
           )}
+          </>
+          )}
         </Section>
 
         <Section title="They will get">
+          {!isStory && (
           <div className="rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">an opening DM</span>
@@ -845,7 +891,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </div>
             )}
           </div>
-          <div className="mt-3 rounded-lg border border-border p-3">
+          )}
+          <div className={`${isStory ? "" : "mt-3 "}rounded-lg border border-border p-3`}>
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">
                 a follow requirement first
@@ -1073,6 +1120,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             caption={postCaption}
             sampleComment={keywords[0] ?? ""}
             dmTriggerEnabled={dmTriggerEnabled}
+            storyMode={isStory}
             publicReplyEnabled={publicReplyEnabled}
             publicReplyMessage={publicReplyMessages.find((m) => m.trim()) ?? ""}
             openingDmEnabled={openingDmEnabled}

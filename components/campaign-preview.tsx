@@ -43,6 +43,8 @@ interface CampaignPreviewProps {
   collectEmail: boolean;
   emailPromptMessage: string;
   emailDelivery: "DM" | "EMAIL" | "BOTH";
+  /** Story-reply campaign: the only screen is the DM thread a reply opens. */
+  storyMode?: boolean;
 }
 
 const SAMPLE_USER = "username";
@@ -325,6 +327,7 @@ function DmScreen({
   followUpDelayMinutes = 0,
   linkUrl,
   inboundMessage,
+  inboundLabel,
   collectEmail,
   emailPromptMessage,
   emailDelivery,
@@ -348,6 +351,8 @@ function DmScreen({
   followUpDelayMinutes?: number;
   // Present on the keyword-trigger thread: the DM the user sends to start it.
   inboundMessage?: string;
+  // Small caption above the inbound message, e.g. "Replied to your story".
+  inboundLabel?: string;
   collectEmail: boolean;
   emailPromptMessage: string;
   emailDelivery: "DM" | "EMAIL" | "BOTH";
@@ -366,6 +371,9 @@ function DmScreen({
       </div>
 
       <div className="flex-1 space-y-3 px-3 py-4">
+        {inboundMessage !== undefined && inboundLabel && (
+          <p className="text-right text-[11px] text-zinc-500">{inboundLabel}</p>
+        )}
         {inboundMessage !== undefined && (
           <div className="flex justify-end">
             <div className="max-w-[80%] rounded-2xl rounded-br-md bg-accent px-3 py-2 text-sm">
@@ -510,19 +518,31 @@ function DmScreen({
 
 export default function CampaignPreview(props: CampaignPreviewProps) {
   const { tab, onTabChange } = props;
-  const tabs: { key: PreviewTab; label: string }[] = [
-    { key: "post", label: "Post" },
-    { key: "comments", label: "Comments" },
-    { key: "dm", label: "DM" },
-    ...(props.dmTriggerEnabled
-      ? [{ key: "dmTrigger" as const, label: "DM trigger" }]
-      : []),
-  ];
+  const tabs: { key: PreviewTab; label: string }[] = props.storyMode
+    ? [
+        { key: "dmTrigger", label: "Story reply" },
+        ...(props.dmTriggerEnabled
+          ? [{ key: "dm" as const, label: "DM trigger" }]
+          : []),
+      ]
+    : [
+        { key: "post", label: "Post" },
+        { key: "comments", label: "Comments" },
+        { key: "dm", label: "DM" },
+        ...(props.dmTriggerEnabled
+          ? [{ key: "dmTrigger" as const, label: "DM trigger" }]
+          : []),
+      ];
 
-  // The DM-trigger tab disappears when the trigger is switched off; fall back
-  // to the comment thread rather than rendering an empty phone.
-  const activeTab: PreviewTab =
-    tab === "dmTrigger" && !props.dmTriggerEnabled ? "dm" : tab;
+  // Tabs come and go with the trigger settings; fall back to the first
+  // available one rather than rendering an empty phone.
+  const activeTab: PreviewTab = tabs.some((t) => t.key === tab)
+    ? tab
+    : tabs[0].key;
+  // In story mode both threads start with the person messaging first, so the
+  // "dm" screen is rendered as the plain DM-trigger thread.
+  const storyThread = props.storyMode && activeTab === "dmTrigger";
+  const plainDmThread = props.storyMode && activeTab === "dm";
 
   return (
     <div className="flex flex-col items-center gap-5">
@@ -544,7 +564,7 @@ export default function CampaignPreview(props: CampaignPreviewProps) {
             publicReplyMessage={props.publicReplyMessage}
           />
         )}
-        {activeTab === "dm" && (
+        {activeTab === "dm" && !plainDmThread && (
           <DmScreen
             username={props.username}
             avatarUrl={props.avatarUrl}
@@ -568,8 +588,9 @@ export default function CampaignPreview(props: CampaignPreviewProps) {
             linkUrl={props.linkUrl}
           />
         )}
-        {activeTab === "dmTrigger" && (
+        {(activeTab === "dmTrigger" || plainDmThread) && (
           <DmScreen
+            inboundLabel={storyThread ? "Replied to your story" : undefined}
             username={props.username}
             avatarUrl={props.avatarUrl}
             // The user opened the conversation, so no opening DM is sent.
