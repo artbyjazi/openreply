@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
 import Sidebar from "@/components/sidebar";
 import TopBar from "@/components/top-bar";
+import MobileNav from "@/components/mobile-nav";
 
 interface DashboardShellProps {
   children: React.ReactNode;
@@ -17,31 +17,27 @@ export default function DashboardShell({
   instagramUsername,
   instagramAccountCount,
 }: DashboardShellProps) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const account = { workspaceName, instagramUsername, instagramAccountCount };
 
   return (
-    // h-dvh, not h-screen: on mobile browsers the URL bar eats into 100vh, which
-    // would push the composer and pagination controls below the fold.
+    // h-dvh, not h-screen: on mobile browsers the URL bar eats into 100vh.
     <div className="flex h-dvh overflow-hidden bg-background">
-      <Sidebar
-        isOpen={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-        workspaceName={workspaceName}
-      />
+      <Sidebar {...account} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar
-          onMenuClick={() => setSidebarOpen(true)}
-          instagramUsername={instagramUsername}
-          instagramAccountCount={instagramAccountCount}
-        />
-
-        <main className="flex-1 overflow-y-auto">
-          <div className="px-4 lg:px-8 py-5 sm:py-6 max-w-7xl mx-auto">
+        <main id="main" className="relative flex-1 overflow-y-auto">
+          <TopBar
+            instagramUsername={instagramUsername}
+            instagramAccountCount={instagramAccountCount}
+          />
+          {/* Bottom padding clears the phone tab bar. */}
+          <div className="mx-auto max-w-6xl px-4 pt-5 pb-28 sm:pt-6 lg:px-8 lg:pb-10">
             {children}
           </div>
         </main>
       </div>
+
+      <MobileNav {...account} />
     </div>
   );
 }

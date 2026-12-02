@@ -2,7 +2,10 @@
 
 import { Suspense, useEffect, useState } from "react";
 import type { AccountOption } from "@/components/account-select";
+import ApiKeysCard from "@/components/api-keys-card";
 import { InstagramConnectNotice } from "@/components/instagram-connect-notice";
+import { CopyIcon, PlusIcon, TrashIcon } from "@/components/ui/icons";
+import { useToast } from "@/components/ui/toast";
 
 interface SettingsData {
   workspace: {
@@ -45,7 +48,56 @@ interface WorkspaceMembersData {
   }>;
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  OWNER: "Owner",
+  ADMIN: "Admin",
+  MEMBER: "Member",
+};
+
+/**
+ * One settings section: a card with a title, a short description, an optional
+ * badge or action in the header, then its content. Sections stack.
+ */
+function SettingsSection({
+  title,
+  description,
+  aside,
+  children,
+}: {
+  title: string;
+  description?: React.ReactNode;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="card p-4 sm:p-6">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            {title}
+          </h2>
+          {description && <p className="mt-1 text-sm text-muted">{description}</p>}
+        </div>
+        {aside && <div className="shrink-0">{aside}</div>}
+      </div>
+      <div className="mt-5">{children}</div>
+    </section>
+  );
+}
+
+function Initial({ text }: { text: string }) {
+  return (
+    <span
+      aria-hidden
+      className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold uppercase text-accent"
+    >
+      {text.replace(/^@/, "").charAt(0) || "?"}
+    </span>
+  );
+}
+
 export default function SettingsPage() {
+  const toast = useToast();
   const [data, setData] = useState<SettingsData | null>(null);
   const [membersData, setMembersData] = useState<WorkspaceMembersData | null>(
     null
@@ -101,6 +153,7 @@ export default function SettingsPage() {
     if (payload.success) {
       setMembersData(payload.data);
       setInviteEmail("");
+      toast("Invite created");
     } else {
       setMemberError(payload.error ?? "Could not invite member");
     }
@@ -118,8 +171,27 @@ export default function SettingsPage() {
     setBusy(null);
   }
 
+  async function copyInviteLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("Invite link copied");
+    } catch {
+      toast("Couldn't copy the link", "error");
+    }
+  }
+
   if (loading) {
-    return <div className="panel rounded p-8 h-64" />;
+    return (
+      <div className="mx-auto max-w-2xl space-y-6" aria-busy="true" aria-label="Loading settings">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="card space-y-4 p-4 sm:p-6">
+            <div className="skeleton h-5 w-40" />
+            <div className="skeleton h-3 w-2/3" />
+            <div className="skeleton h-16 w-full rounded-xl" />
+          </div>
+        ))}
+      </div>
+    );
   }
 
   const accounts = data?.instagramAccounts ?? [];
@@ -128,7 +200,7 @@ export default function SettingsPage() {
     membersData?.currentUserRole === "ADMIN";
 
   return (
-    <div className="max-w-2xl mx-auto space-y-8">
+    <div className="mx-auto max-w-2xl space-y-6">
       {/* Surfaces the ?instagram= code the OAuth routes redirect back with.
           Needs a Suspense boundary: useSearchParams in a prerendered client
           page fails the production build without one. */}
@@ -136,206 +208,218 @@ export default function SettingsPage() {
         <InstagramConnectNotice />
       </Suspense>
 
-      <section className="panel rounded p-4 sm:p-6">
-        <h2 className="text-base font-semibold mb-6">Instagram Connection</h2>
-
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3 py-3 border-b border-border">
-            <div>
-              <p className="text-sm font-medium text-foreground">Status</p>
-              <p className="text-xs text-muted mt-0.5">
-                Comment webhooks and private replies depend on this connection.
-              </p>
-            </div>
-            <span
-              className={`px-3 py-1.5 rounded-full text-xs font-medium ${
-                accounts.length > 0
-                  ? "bg-success/10 text-success"
-                  : "bg-warning/10 text-warning"
-              }`}
-            >
-              {accounts.length > 0 ? "Connected" : "Not connected"}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 py-3 border-b border-border">
-            <div>
-              <p className="text-sm font-medium text-foreground">Accounts</p>
-              <p className="text-xs text-muted mt-0.5">
-                {accounts.length} connected Instagram profile
-                {accounts.length === 1 ? "" : "s"}
-              </p>
-            </div>
-            <span className="text-sm text-muted">
-              {accounts.length > 0 ? `${accounts.length} connected` : "None"}
-            </span>
-          </div>
-
-          <div className="space-y-3 py-3">
-            {accounts.length === 0 && (
-              <p className="text-sm text-muted">
-                Connect an Instagram professional account to launch campaigns.
-              </p>
-            )}
+      <SettingsSection
+        title="Instagram accounts"
+        description="Comment webhooks and private replies depend on this connection."
+        aside={
+          <span className={`chip ${accounts.length > 0 ? "chip-success" : "chip-warning"}`}>
+            {accounts.length > 0
+              ? `${accounts.length} connected`
+              : "Not connected"}
+          </span>
+        }
+      >
+        {accounts.length === 0 ? (
+          <p className="rounded-xl bg-surface-sunken px-4 py-4 text-sm text-muted">
+            Connect an Instagram professional account to launch campaigns.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border">
             {accounts.map((account) => (
-              <div
+              <li
                 key={account.id}
-                className="flex flex-col gap-3 rounded border border-border bg-surface/70 p-4 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div>
-                  <p className="text-sm font-semibold text-foreground">
-                    @{account.username}
-                  </p>
-                  <p className="mt-1 text-xs text-muted">
-                    Token expires{" "}
-                    {account.tokenExpiresAt
-                      ? new Date(account.tokenExpiresAt).toLocaleDateString()
-                      : "not available"}{" "}
-                    · {account.webhookSubscribed ? "Webhook ready" : "Webhook pending"}
-                  </p>
+                <div className="flex min-w-0 items-center gap-3">
+                  <Initial text={account.username} />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-foreground">
+                      @{account.username}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+                      <span>
+                        Token expires{" "}
+                        {account.tokenExpiresAt
+                          ? new Date(account.tokenExpiresAt).toLocaleDateString()
+                          : "not available"}
+                      </span>
+                      <span
+                        className={`chip ${
+                          account.webhookSubscribed ? "chip-success" : "chip-warning"
+                        }`}
+                      >
+                        {account.webhookSubscribed ? "Webhook ready" : "Webhook pending"}
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => disconnectInstagram(account.id)}
                   disabled={busy === `disconnect:${account.id}`}
-                  className="inline-flex items-center justify-center rounded border border-error/20 px-4 py-2 text-sm font-medium text-error transition-all hover:border-error/40 hover:bg-error/10 disabled:opacity-50"
+                  className="btn btn-danger min-h-11 w-full sm:w-auto"
                 >
                   {busy === `disconnect:${account.id}`
                     ? "Disconnecting..."
                     : "Disconnect"}
                 </button>
-              </div>
+              </li>
             ))}
-          </div>
-        </div>
+          </ul>
+        )}
 
-        <div className="mt-6 pt-4 border-t border-border flex gap-3">
-          <a
-            href="/api/instagram/connect"
-            className="px-4 py-2 rounded text-sm font-medium transition-colors bg-accent text-white hover:bg-accent-hover"
-          >
-            {accounts.length > 0 ? "Connect another account" : "Connect Instagram"}
-          </a>
-        </div>
-      </section>
+        <a
+          href="/api/instagram/connect"
+          className={`btn mt-4 min-h-11 w-full sm:w-auto ${
+            accounts.length > 0 ? "btn-secondary" : "btn-primary"
+          }`}
+        >
+          <PlusIcon className="h-4 w-4" />
+          {accounts.length > 0 ? "Connect another account" : "Connect Instagram"}
+        </a>
+      </SettingsSection>
 
-      <section className="panel rounded p-4 sm:p-6">
-        <h2 className="text-base font-semibold mb-6">Team</h2>
-        <div className="space-y-3">
-          {membersData?.members.map((member) => (
-            <div
-              key={member.id}
-              className="flex items-center justify-between gap-4 border-b border-border py-3 last:border-0"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {member.user.name ?? member.user.email ?? "Unknown member"}
-                </p>
-                <p className="text-xs text-muted">{member.user.email}</p>
-              </div>
-              <span className="rounded-full border border-border px-3 py-1 text-xs font-semibold text-muted">
-                {member.role}
-              </span>
-            </div>
-          ))}
-        </div>
+      <SettingsSection
+        title="Team"
+        description="People who can manage campaigns in this workspace."
+      >
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+          {membersData?.members.map((member) => {
+            const displayName =
+              member.user.name ?? member.user.email ?? "Unknown member";
+            return (
+              <li key={member.id} className="flex items-center gap-3 p-4">
+                <Initial text={displayName} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {displayName}
+                  </p>
+                  {member.user.email && member.user.email !== displayName && (
+                    <p className="truncate text-xs text-muted">{member.user.email}</p>
+                  )}
+                </div>
+                <span className={`chip ${member.role === "OWNER" ? "chip-accent" : ""}`}>
+                  {ROLE_LABELS[member.role] ?? member.role}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
 
         {membersData?.invitations.length ? (
-          <div className="mt-6 border-t border-border pt-4">
-            <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              Pending invites
-            </p>
-            <div className="space-y-3">
+          <div className="mt-6">
+            <h3 className="label">Pending invites</h3>
+            <ul className="mt-2 space-y-2">
               {membersData.invitations.map((invitation) => (
-                <div
+                <li
                   key={invitation.id}
-                  className="flex flex-col gap-3 rounded border border-border bg-surface/70 p-3 sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-3 rounded-xl border border-dashed border-border-hover bg-surface-sunken p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4"
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-foreground">
                       {invitation.email}
                     </p>
                     <p className="truncate text-xs text-muted">
-                      {invitation.role} · {invitation.inviteUrl}
+                      {ROLE_LABELS[invitation.role] ?? invitation.role} ·{" "}
+                      {invitation.inviteUrl}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex">
                     <button
                       type="button"
-                      onClick={() =>
-                        void navigator.clipboard?.writeText(invitation.inviteUrl)
-                      }
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-border-hover hover:text-foreground"
+                      onClick={() => void copyInviteLink(invitation.inviteUrl)}
+                      className="btn btn-secondary min-h-11 sm:min-h-10"
                     >
-                      Copy
+                      <CopyIcon className="h-4 w-4" />
+                      Copy link
                     </button>
                     <button
                       type="button"
                       onClick={() => removeInvitation(invitation.id)}
                       disabled={busy === `invite:${invitation.id}`}
-                      className="rounded-lg border border-error/20 px-3 py-1.5 text-xs font-medium text-error transition-colors hover:bg-error/10 disabled:opacity-50"
+                      className="btn btn-danger min-h-11 sm:min-h-10"
                     >
-                      Revoke
+                      <TrashIcon className="h-4 w-4" />
+                      {busy === `invite:${invitation.id}` ? "Revoking..." : "Revoke"}
                     </button>
                   </div>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         ) : null}
 
         {canManageMembers && (
           <form
             onSubmit={inviteMember}
-            className="mt-6 grid gap-3 border-t border-border pt-4 sm:grid-cols-[1fr_140px_auto]"
+            className="mt-6 border-t border-border pt-5"
           >
-            <input
-              type="email"
-              value={inviteEmail}
-              onChange={(event) => setInviteEmail(event.target.value)}
-              placeholder="teammate@agency.com"
-              className="rounded border border-border bg-surface px-4 py-2 text-sm text-foreground outline-none transition-colors focus:border-accent/40"
-              required
-            />
-            <select
-              value={inviteRole}
-              onChange={(event) =>
-                setInviteRole(event.target.value as "ADMIN" | "MEMBER")
-              }
-              className="rounded border border-border bg-surface px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-accent/40"
-            >
-              <option value="MEMBER">Member</option>
-              <option value="ADMIN">Admin</option>
-            </select>
-            <button
-              type="submit"
-              disabled={busy === "invite"}
-              className="rounded bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
-            >
-              {busy === "invite" ? "Inviting..." : "Invite"}
-            </button>
+            <h3 className="text-sm font-semibold text-foreground">Invite a teammate</h3>
+            <p className="hint mt-0.5">
+              They&apos;ll get a link to join with their email.
+            </p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_9rem_auto] sm:items-end">
+              <div className="space-y-1.5">
+                <label htmlFor="invite-email" className="label">
+                  Email
+                </label>
+                <input
+                  id="invite-email"
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                  placeholder="teammate@agency.com"
+                  autoComplete="off"
+                  className="input"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="invite-role" className="label">
+                  Role
+                </label>
+                <select
+                  id="invite-role"
+                  value={inviteRole}
+                  onChange={(event) =>
+                    setInviteRole(event.target.value as "ADMIN" | "MEMBER")
+                  }
+                  className="input"
+                >
+                  <option value="MEMBER">Member</option>
+                  <option value="ADMIN">Admin</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={busy === "invite"}
+                className="btn btn-primary min-h-11"
+              >
+                {busy === "invite" ? "Inviting..." : "Send invite"}
+              </button>
+            </div>
             {memberError && (
-              <p className="sm:col-span-3 text-sm text-error">{memberError}</p>
+              <p role="alert" className="mt-3 rounded-xl bg-error-soft px-4 py-3 text-sm text-error">
+                {memberError}
+              </p>
             )}
           </form>
         )}
-      </section>
+      </SettingsSection>
 
-      <section className="panel rounded p-4 sm:p-6">
-        <h2 className="text-base font-semibold mb-6">Usage</h2>
-        <div className="flex items-center justify-between gap-3 py-3">
-          <div>
-            <p className="text-sm font-medium text-foreground">
-              DMs sent this month
-            </p>
-            <p className="text-xs text-muted mt-0.5">
-              Self-hosted — no plan limits.
-            </p>
-          </div>
-          <span className="text-sm font-semibold text-foreground">
-            {data?.workspace.dmsSentThisPeriod ?? 0}
+      <SettingsSection
+        title="Usage"
+        description="Self-hosted — no plan limits."
+      >
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-sunken px-4 py-4">
+          <p className="text-sm font-medium text-foreground">DMs sent this month</p>
+          <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {(data?.workspace.dmsSentThisPeriod ?? 0).toLocaleString()}
           </span>
         </div>
-      </section>
+      </SettingsSection>
+
+      <ApiKeysCard />
     </div>
   );
 }

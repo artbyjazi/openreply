@@ -1,15 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getCurrentWorkspaceId } from "@/lib/auth";
+import { resolveWorkspace } from "@/lib/api-keys";
 import { prisma } from "@/lib/db/client";
 import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
-import {
-  canManageWorkspace,
-  getCurrentWorkspaceContext,
-} from "@/lib/workspace-access";
+import { canManageWorkspace } from "@/lib/workspace-access";
 
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
@@ -137,7 +134,7 @@ const updateAutomationSchema = z.object({
 });
 
 export async function GET(request: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
+  const workspaceId = (await resolveWorkspace(request))?.workspaceId;
   if (!workspaceId) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -291,7 +288,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -470,7 +467,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },
@@ -659,7 +656,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const context = await getCurrentWorkspaceContext();
+  const context = await resolveWorkspace(request);
   if (!context) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },

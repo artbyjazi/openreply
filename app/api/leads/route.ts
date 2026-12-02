@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentWorkspaceId } from "@/lib/auth";
+import { resolveWorkspace } from "@/lib/api-keys";
 import { prisma } from "@/lib/db/client";
 import { LeadStatus } from "@/app/generated/prisma/client";
 import { toCsv } from "@/lib/utils/csv";
@@ -8,7 +8,7 @@ import { toCsv } from "@/lib/utils/csv";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
+  const workspaceId = (await resolveWorkspace(request))?.workspaceId;
   if (!workspaceId) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },

@@ -5,12 +5,14 @@
 /**
  * Post Picker
  *
- * Grid of Instagram post thumbnails, selectable.
- * Fetches from /api/instagram/posts.
+ * Grid of Instagram post thumbnails, selectable. Rendered inside a Sheet, so
+ * it scrolls with the sheet (no nested scroll box) and tiles are large enough
+ * to tap on a phone. Fetches from /api/instagram/posts.
  */
 
 import { useEffect, useState } from "react";
 import { readCache, writeCache } from "@/lib/client-cache";
+import { CheckIcon, ImageIcon, PlayIcon, SearchIcon } from "@/components/ui/icons";
 
 interface InstagramPost {
   id: string;
@@ -94,9 +96,9 @@ export default function PostPicker({
 
   if (loading) {
     return (
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-        {[...Array(8)].map((_, i) => (
-          <div key={i} className="aspect-square rounded bg-surface" />
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 sm:gap-2">
+        {[...Array(12)].map((_, i) => (
+          <div key={i} className="skeleton aspect-[4/5] rounded-xl" />
         ))}
       </div>
     );
@@ -104,16 +106,16 @@ export default function PostPicker({
 
   if (error) {
     return (
-      <div className="text-center py-8">
-        <p className="text-sm text-muted">{error}</p>
-        <p className="text-xs text-zinc-500 mt-1">Connect your Instagram account first</p>
+      <div className="py-10 text-center">
+        <p className="text-sm font-medium">{error}</p>
+        <p className="mt-1 text-xs text-muted">Connect your Instagram account first.</p>
       </div>
     );
   }
 
   if (posts.length === 0) {
     return (
-      <div className="text-center py-8">
+      <div className="py-10 text-center">
         <p className="text-sm text-muted">No posts found</p>
       </div>
     );
@@ -126,29 +128,32 @@ export default function PostPicker({
     : posts;
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search your posts by caption…"
-          className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-        />
-        <span className="shrink-0 text-xs text-muted">{posts.length}</span>
+    <div className="space-y-3">
+      <div className="sticky top-0 z-10 -mx-1 bg-surface px-1 pb-1">
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${posts.length} posts by caption…`}
+            type="search"
+            className="input pl-9"
+          />
+        </div>
       </div>
       {visible.length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted">
+        <p className="py-10 text-center text-sm text-muted">
           No posts match &ldquo;{query}&rdquo;
         </p>
       ) : (
         <>
           {usedPostIds && Object.keys(usedPostIds).length > 0 && (
-            <p className="flex items-center gap-1.5 px-1 text-[11px] text-muted">
-              <span className="inline-block h-2.5 w-2.5 rounded-sm border border-warning/50" />
-              Already used
+            <p className="flex items-center gap-1.5 text-xs text-muted">
+              <span className="chip chip-warning">In use</span>
+              already used by another campaign
             </p>
           )}
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto p-1">
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 sm:gap-2">
             {visible.map((post) => {
               const isSelected = selectedPostId === post.id;
               const usedByName = usedPostIds?.[post.id];
@@ -168,16 +173,11 @@ export default function PostPicker({
             }
             aria-pressed={isSelected}
             title={isUsed ? `Already used by "${usedByName}"` : undefined}
-            className={`
-              relative aspect-square rounded overflow-hidden border-2
-              ${
-                isSelected
-                  ? "border-accent"
-                  : isUsed
-                    ? "border-warning/40 hover:border-warning/60"
-                    : "border-border hover:border-border-hover"
-              }
-            `}
+            className={`relative aspect-[4/5] overflow-hidden rounded-xl bg-surface-sunken transition-transform active:scale-[0.97] ${
+              isSelected
+                ? "ring-[3px] ring-accent ring-offset-2 ring-offset-surface"
+                : "hover:opacity-90"
+            }`}
           >
             {thumb ? (
               <img
@@ -186,8 +186,8 @@ export default function PostPicker({
                 className={`w-full h-full object-cover ${isUsed ? "opacity-75" : ""}`}
               />
             ) : (
-              <div className="w-full h-full bg-surface flex items-center justify-center">
-                <span className="text-xs text-muted">No image</span>
+              <div className="grid h-full w-full place-items-center text-muted">
+                <ImageIcon />
               </div>
             )}
             {showVideo && (
@@ -204,9 +204,21 @@ export default function PostPicker({
                 }`}
               />
             )}
+            {isVideo && !showVideo && (
+              <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-black/50 text-white">
+                <PlayIcon className="h-2.5 w-2.5" />
+              </span>
+            )}
+            {isUsed && (
+              <span className="chip chip-warning absolute bottom-1.5 left-1.5 min-h-5 px-1.5 text-[10px]">
+                In use
+              </span>
+            )}
             {isSelected && (
-              <span className="absolute bottom-0 inset-x-0 bg-accent text-white text-xs py-1">
-                Selected
+              <span className="absolute inset-0 grid place-items-center bg-accent/25">
+                <span className="grid h-8 w-8 place-items-center rounded-full bg-accent text-white shadow-pop">
+                  <CheckIcon className="h-4 w-4" strokeWidth={3} />
+                </span>
               </span>
             )}
           </button>

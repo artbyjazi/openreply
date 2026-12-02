@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentWorkspaceId } from "@/lib/auth";
+import { resolveWorkspace } from "@/lib/api-keys";
 import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import { getActiveStories } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
@@ -8,7 +8,7 @@ import { decryptToken } from "@/lib/meta/oauth";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
+  const workspaceId = (await resolveWorkspace(request))?.workspaceId;
   if (!workspaceId) {
     return NextResponse.json(
       { success: false, error: "Unauthorized" },

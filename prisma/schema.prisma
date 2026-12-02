@@ -85,6 +85,7 @@ model Workspace {
   webhookEvents     WebhookEvent[]
   operationalEvents OperationalEvent[]
   leads             Lead[]
+  apiKeys           ApiKey[]
 
   @@index([ownerId])
 }
@@ -265,6 +266,25 @@ model DmLog {
   @@index([automationId])
   @@index([instagramAccountId])
   @@index([status])
+}
+
+/// A workspace API key for agents and scripts. Only the SHA-256 hash is
+/// stored; the plaintext key is shown once, at creation.
+model ApiKey {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  name            String
+  /// First characters of the key, so it can be recognised in the list.
+  prefix          String
+  keyHash         String    @unique
+  createdByUserId String?
+  lastUsedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
 }
 
 /// A person an email-gated campaign asked for their email. Created in
