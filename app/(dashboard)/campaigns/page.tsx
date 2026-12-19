@@ -44,6 +44,7 @@ interface Campaign {
   pendingNextReel: boolean;
   matchAnyPost: boolean;
   storyIds?: string[];
+  collectOnly?: boolean;
   keywords: string[];
   matchAnyWord: boolean;
   dmMessage: string;
@@ -84,6 +85,7 @@ interface Campaign {
     sent: number;
     skipped: number;
     failed: number;
+    collected?: number;
     clicks: number;
     ctr: number;
     topKeywords: { keyword: string; count: number }[];
@@ -300,6 +302,7 @@ export default function CampaignsPage() {
           matchAnyPost: auto.matchAnyPost,
           pendingNextReel: auto.pendingNextReel,
           storyIds: auto.storyIds ?? [],
+          collectOnly: auto.collectOnly ?? false,
           matchAnyWord: auto.matchAnyWord,
           keywords: auto.keywords,
           dmMessage: auto.dmMessage,
@@ -681,6 +684,8 @@ function CampaignCard({
   onMore: () => void;
 }) {
   const isStory = (auto.storyIds?.length ?? 0) > 0;
+  const collectOnly = Boolean(auto.collectOnly);
+  const collected = auto.analytics.collected ?? 0;
   const shownKeywords = auto.keywords.slice(0, 4);
   const hiddenKeywords = auto.keywords.length - shownKeywords.length;
 
@@ -717,7 +722,9 @@ function CampaignCard({
             </span>
             {/* Phones get a one-line stat summary instead of the stat panel. */}
             <span className="min-w-0 truncate sm:hidden">
-              · {auto.analytics.sent} sent · {auto.analytics.clicks} clicks
+              {collectOnly
+                ? `· ${collected} collected`
+                : `· ${auto.analytics.sent} sent · ${auto.analytics.clicks} clicks`}
             </span>
             <span className="hidden min-w-0 truncate sm:inline">
               · @{auto.instagramAccount.username}
@@ -768,6 +775,7 @@ function CampaignCard({
           <span className="chip chip-warning">Waiting for next reel</span>
         )}
         {isStory && <span className="chip">Story replies</span>}
+        {collectOnly && <span className="chip chip-warning">Collect only</span>}
         {auto.collectEmail && <span className="chip">Collects emails</span>}
         {auto.requireFollow && <span className="chip">Follow gate</span>}
         {auto.trackedLinks.length >= 2 && <span className="chip">2 links</span>}
@@ -776,19 +784,27 @@ function CampaignCard({
       {/* The fuller detail is for tablets and up; phones open the campaign. */}
       <div className="hidden sm:block">
         <p className="mt-3 line-clamp-2 text-sm text-muted">
-          &ldquo;{auto.dmMessage}&rdquo;
+          {collectOnly
+            ? "Saves who replied and what they said. Sends nothing."
+            : <>&ldquo;{auto.dmMessage}&rdquo;</>}
         </p>
-        {auto.trackedLinks[0]?.trackedUrl && (
+        {!collectOnly && auto.trackedLinks[0]?.trackedUrl && (
           <p className="mt-1 truncate font-mono text-xs text-muted">
             {auto.trackedLinks[0].trackedUrl}
           </p>
         )}
 
-        <dl className="mt-4 grid grid-cols-3 divide-x divide-border rounded-xl bg-surface-sunken py-2.5 text-center">
-          <Stat label="Sends" value={auto.analytics.sent} />
-          <Stat label="Clicks" value={auto.analytics.clicks} />
-          <Stat label="CTR" value={`${auto.analytics.ctr}%`} />
-        </dl>
+        {collectOnly ? (
+          <dl className="mt-4 grid grid-cols-1 rounded-xl bg-surface-sunken py-2.5 text-center">
+            <Stat label="Collected" value={collected} />
+          </dl>
+        ) : (
+          <dl className="mt-4 grid grid-cols-3 divide-x divide-border rounded-xl bg-surface-sunken py-2.5 text-center">
+            <Stat label="Sends" value={auto.analytics.sent} />
+            <Stat label="Clicks" value={auto.analytics.clicks} />
+            <Stat label="CTR" value={`${auto.analytics.ctr}%`} />
+          </dl>
+        )}
 
         {(auto.analytics.failed > 0 ||
           auto.analytics.skipped > 0 ||

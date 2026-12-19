@@ -35,9 +35,11 @@ export function summarizeDmStatuses(rows: StatusCountRow[]) {
       if (row.status === "SENT") summary.sent += count;
       if (row.status === "FAILED") summary.failed += count;
       if (row.status.startsWith(SKIPPED_PREFIX)) summary.skipped += count;
+      // Saved by a collect-only campaign: neither a send nor a skip.
+      if (row.status === "COLLECTED") summary.collected += count;
       return summary;
     },
-    { sent: 0, skipped: 0, failed: 0 }
+    { sent: 0, skipped: 0, failed: 0, collected: 0 }
   );
 }
 

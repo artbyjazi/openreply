@@ -54,6 +54,7 @@ interface LoadedCampaign {
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
   storyIds?: string[];
+  collectOnly?: boolean;
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -128,6 +129,19 @@ function Field({
   );
 }
 
+/** Shown in place of the DM preview: a collect-only campaign sends nothing. */
+function CollectOnlyPreview() {
+  return (
+    <div className="card w-full max-w-sm space-y-2 p-5 text-sm">
+      <p className="font-semibold">They reply to your story</p>
+      <p className="text-muted">
+        You see their reply in your Instagram inbox as usual. OpenReply saves their
+        username and message, and sends them nothing.
+      </p>
+    </div>
+  );
+}
+
 /** The shell scrolls <main>, not the window. */
 function scrollToTop() {
   document.getElementById("main")?.scrollTo({ top: 0, behavior: "smooth" });
@@ -154,6 +168,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [postThumb, setPostThumb] = useState<string | null>(null);
   const [postCaption, setPostCaption] = useState("");
   const [storyIds, setStoryIds] = useState<string[]>([]);
+  // Story campaigns only: record replies, send nothing.
+  const [collectOnly, setCollectOnly] = useState(false);
 
   // Post IDs already tied to another automation on this account, so the picker
   // can flag them and the user knows not to double-assign. Maps postId ->
@@ -273,6 +289,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 : "specific"
         );
         setStoryIds(c.storyIds ?? []);
+        setCollectOnly(c.collectOnly ?? false);
         setPostId(c.postId);
         setPostUrl(c.postUrl);
         setMatchMode(c.matchAnyWord ? "any" : "specific");
@@ -430,6 +447,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const username =
     accounts.find((a) => a.id === selectedAccountId)?.username ?? "yourbrand";
   const isStory = triggerScope === "story";
+  const isCollectOnly = isStory && collectOnly;
 
   function handlePostSelect(
     id: string,
@@ -457,7 +475,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       return setError("Pick at least one story to trigger the campaign.");
     if (matchMode === "specific" && keywords.length === 0)
       return setError("Add at least one keyword, or switch to any word.");
-    if (!dmMessage.trim()) return setError("Add the DM with the link.");
+    if (!isCollectOnly && !dmMessage.trim())
+      return setError("Add the DM with the link.");
     if (
       !isStory &&
       openingDmEnabled &&
@@ -507,6 +526,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       emailDelivery: collectEmail ? emailDelivery : "DM",
       emailSubject: collectEmail ? emailSubject.trim() : "",
       isActive: activeValue,
+      collectOnly: isCollectOnly,
+      // Collect-only sends nothing; the server turns every messaging option
+      // off. Leave the links untouched so switching back keeps them.
+      ...(isCollectOnly
+        ? {
+            dmTriggerEnabled: false,
+            trackedDestinationUrl: undefined,
+            secondaryDestinationUrl: undefined,
+          }
+        : {}),
     };
 
     try {
@@ -869,6 +898,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   </span>
                 </button>
               )}
+              {triggerScope === "story" && (
+                <SwitchRow
+                  on={collectOnly}
+                  onToggle={() => setCollectOnly(!collectOnly)}
+                  title="Collect replies only"
+                  description="Save who replied and what they said. Nothing is sent to them: no DM, email question or follow-up."
+                />
+              )}
             </div>
           </StepCard>
 
@@ -915,6 +952,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 ))}
               </div>
             )}
+            {!isCollectOnly && (
             <SwitchRow
               on={dmTriggerEnabled}
               onToggle={() => setDmTriggerEnabled(!dmTriggerEnabled)}
@@ -925,6 +963,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   : "No comment needed: a DM with a keyword gets the same reply."
               }
             />
+            )}
             {!isStory && (
               <SwitchRow
                 on={publicReplyEnabled}
@@ -974,6 +1013,20 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             )}
           </StepCard>
 
+          {isCollectOnly ? (
+            <section className="card space-y-2 p-4 sm:p-6">
+              <h2 className="text-base font-semibold tracking-tight">
+                Nothing gets sent
+              </h2>
+              <p className="text-sm text-muted">
+                Each reply to the selected stories is saved under Logs as{" "}
+                <span className="font-semibold text-foreground">Collected</span>, with
+                their username and what they said. It doesn&apos;t use your DM quota and
+                doesn&apos;t trigger your other keyword campaigns.
+              </p>
+            </section>
+          ) : (
+          <>
           <StepCard
             step={3}
             title="Before the link"
@@ -1218,6 +1271,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </Field>
             </SwitchRow>
           </StepCard>
+          </>
+          )}
         </div>
 
         {/* Right: live preview (desktop). Phones open it in a sheet. */}
@@ -1226,7 +1281,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-muted">
               <EyeIcon className="h-4 w-4" /> Live preview
             </p>
-            <CampaignPreview {...anyPreviewProps} />
+            {isCollectOnly ? <CollectOnlyPreview /> : <CampaignPreview {...anyPreviewProps} />}
           </div>
         </aside>
       </div>
@@ -1301,7 +1356,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         description="How it looks on Instagram."
       >
         <div className="flex justify-center pb-2">
-          <CampaignPreview {...anyPreviewProps} />
+          {isCollectOnly ? <CollectOnlyPreview /> : <CampaignPreview {...anyPreviewProps} />}
         </div>
       </Sheet>
     </div>

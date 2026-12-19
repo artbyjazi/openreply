@@ -41,6 +41,7 @@ interface Pagination {
 const STATUS_FILTERS: { value: string; label: string }[] = [
   { value: "ALL", label: "All" },
   { value: "SENT", label: "Sent" },
+  { value: "COLLECTED", label: "Collected" },
   { value: "FAILED", label: "Failed" },
   { value: "PENDING", label: "Pending" },
   { value: "SKIPPED_RATE_LIMIT", label: "Rate limited" },

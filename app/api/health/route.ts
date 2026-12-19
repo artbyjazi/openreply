@@ -78,6 +78,9 @@ export async function GET() {
   return NextResponse.json(
     {
       status: healthy ? "ok" : "degraded",
+      // The git commit this web deploy was built from (public repo, not a
+      // secret), so a deploy can be confirmed without dashboard access.
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA ?? null,
       checks: {
         database,
         redis,

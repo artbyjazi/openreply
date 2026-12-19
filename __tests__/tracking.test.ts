@@ -87,8 +87,10 @@ describe("campaign analytics helpers", () => {
         { status: "FAILED", _count: 2 },
         { status: "SKIPPED_RATE_LIMIT", _count: 3 },
         { status: "SKIPPED_PLAN_LIMIT", _count: 1 },
+        // Collect-only rows count on their own, never as sent or skipped.
+        { status: "COLLECTED", _count: 7 },
       ])
-    ).toEqual({ sent: 20, skipped: 4, failed: 2 });
+    ).toEqual({ sent: 20, skipped: 4, failed: 2, collected: 7 });
   });
 
   it("calculates CTR and handles empty send volume", () => {

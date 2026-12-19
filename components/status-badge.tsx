@@ -13,6 +13,8 @@ const statusConfig: Record<string, { tone: Tone; label: string }> = {
   SKIPPED_RATE_LIMIT: { tone: "warning", label: "Rate limited" },
   SKIPPED_PLAN_LIMIT: { tone: "warning", label: "Skipped" },
   SKIPPED_NO_MATCH: { tone: "neutral", label: "No match" },
+  // Saved by a collect-only campaign; nothing was sent.
+  COLLECTED: { tone: "success", label: "Collected" },
 };
 
 const toneClass: Record<Tone, string> = {
