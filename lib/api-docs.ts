@@ -46,7 +46,9 @@ Live stories (last 24 hours): \`[{ id, media_type, media_url, thumbnail_url, tim
 
 ### GET /automations?instagramAccountId=ID
 All campaigns (optionally for one account), newest first, each with
-\`trackedLinks\` and \`analytics: { sent, skipped, failed, clicks, ctr, topKeywords }\`.
+\`trackedLinks\` and \`analytics: { sent, skipped, failed, collected, clicks, ctr, topKeywords }\`.
+\`collected\` counts replies saved by a collect-only campaign; they are never
+counted as sent or skipped.
 
 ### POST /automations
 Create a campaign. Fields (only \`dmMessage\` and a trigger are required):
@@ -60,13 +62,14 @@ Create a campaign. Fields (only \`dmMessage\` and a trigger are required):
 | matchAnyPost | boolean | Comments on any post. |
 | pendingNextReel | boolean | Attaches to the next reel published. |
 | storyIds | string[] (≤20) | Replies to these live stories. |
+| collectOnly | boolean | Story campaigns only. Record who replied and what they said, send nothing. See below. |
 | **Matching** | | |
 | keywords | string[] (≤10, each ≤50) | Case-insensitive. Required unless matchAnyWord. |
 | matchAnyWord | boolean | Respond to every comment/reply. |
 | wholeWordMatch | boolean | Default true ("link" won't match "linking"). |
 | dmTriggerEnabled | boolean | Also fire when someone DMs a keyword. |
 | **Messages** | | |
-| dmMessage | string (≤1000) | **Required.** The DM with the link. \`{link}\` inserts the tracked link, \`{username}\` the person's name. |
+| dmMessage | string (≤1000) | **Required** unless \`collectOnly\`. The DM with the link. \`{link}\` inserts the tracked link, \`{username}\` the person's name. |
 | trackedDestinationUrl | URL | The link (sent as a button, click-tracked). |
 | linkButtonLabel | string (≤20) | Button text, default "Open link". |
 | secondaryDestinationUrl, secondaryButtonLabel | URL, string | Optional second button. |
@@ -100,6 +103,28 @@ Example:
         "linkButtonLabel": "Get the guide"
       }'
 
+### Collect-only story campaigns
+
+Set \`collectOnly: true\` with \`storyIds\` to save replies without messaging
+anyone. Each matching reply is logged with status \`COLLECTED\` (sender id,
+username when Instagram returns it, and the reply text). Nothing is sent: no
+DM, email question, follow prompt, follow-up or public reply, and no DM quota
+is used. \`dmMessage\` is optional and every messaging option is forced off.
+A reply that matches a collect-only campaign does not fall through to your
+DM-keyword campaigns. Collect-only is refused on post campaigns, and turning it
+off needs a real \`dmMessage\`.
+
+    curl -X POST ${api}/automations \\
+      -H "Authorization: Bearer $OPENREPLY_API_KEY" \\
+      -H "Content-Type: application/json" \\
+      -d '{
+        "name": "Story replies (collect only)",
+        "storyIds": ["17900000000000001"],
+        "collectOnly": true,
+        "matchAnyWord": true,
+        "dmTriggerEnabled": false
+      }'
+
 ### PATCH /automations?id=CAMPAIGN_ID
 Update any subset of the fields above (plus \`reportShareEnabled\`). Pause with
 \`{ "isActive": false }\`. Send \`trackedDestinationUrl: ""\` to remove the link.
@@ -113,7 +138,8 @@ Collected emails. Query: \`status=CAPTURED|AWAITING_EMAIL\`, \`automationId\`,
 captured emails.
 
 ### GET /logs
-DM delivery history. Query: \`status=SENT|FAILED|PENDING|SKIPPED_*\`,
+DM delivery history, including \`COLLECTED\` replies from collect-only campaigns.
+Query: \`status=SENT|COLLECTED|FAILED|PENDING|SKIPPED_*\`,
 \`instagramAccountId\`, \`page\`, \`limit\` (≤50).
 
 ## Rules worth knowing

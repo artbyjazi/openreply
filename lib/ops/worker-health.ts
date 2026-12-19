@@ -10,6 +10,9 @@ export interface WorkerHeartbeat {
   pid: number;
   hostname?: string;
   startedAt?: string;
+  // The git commit the worker was deployed from (Railway sets it), so a
+  // deploy can be confirmed from /api/health.
+  commit?: string | null;
   checkedAt: string;
 }
 

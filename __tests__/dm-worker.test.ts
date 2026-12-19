@@ -1489,3 +1489,262 @@ describe("DM Worker — story replies", () => {
     );
   });
 });
+
+describe("DM Worker — collect-only story campaigns", () => {
+  const collectAutomation = {
+    ...mockAutomation,
+    id: "auto_collect",
+    name: "Story 1 (collect only)",
+    postId: null,
+    storyIds: ["story_collect"],
+    collectOnly: true,
+    matchAnyWord: true,
+    keywords: [],
+    dmMessage: "",
+    dmTriggerEnabled: false,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+  // A general DM-keyword campaign (like "AI") that must not fire on a reply
+  // to a collect-only story.
+  const keywordAutomation = {
+    ...mockAutomation,
+    id: "auto_keyword_ai",
+    keywords: ["AI"],
+    dmTriggerEnabled: true,
+    collectOnly: false,
+    requireFollow: false,
+    followUpEnabled: false,
+    collectEmail: false,
+  };
+
+  function collectJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_collect",
+        messageText: "I'd love to help!",
+        senderId: "replier_42",
+        storyId: "story_collect",
+        ...data,
+      },
+      id: "message_job_collect",
+      attemptsMade: 0,
+    };
+  }
+
+  function expectNothingSent() {
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockSendPrivateReplyWithButton).not.toHaveBeenCalled();
+    expect(mockSendPrivateReplyWithLinkButton).not.toHaveBeenCalled();
+    expect(mockSendProductEmail).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  }
+
+  beforeEach(() => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [collectAutomation] : [keywordAutomation]
+    );
+    // No name known from earlier interactions; the lookup provides it.
+    mockPrisma.dmLog.findFirst.mockResolvedValue(null);
+    mockGetMessagingUsername.mockResolvedValue("story_fan");
+  });
+
+  it("logs the reply as COLLECTED and sends nothing", async () => {
+    const processor = getProcessor();
+    await processor(collectJob());
+
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledTimes(1);
+    const call = mockPrisma.dmLog.upsert.mock.calls[0][0];
+    expect(call.where).toEqual({
+      automationId_commentId: {
+        automationId: "auto_collect",
+        commentId: "dm:mid_collect",
+      },
+    });
+    expect(call.create).toEqual(
+      expect.objectContaining({
+        status: "COLLECTED",
+        commenterId: "replier_42",
+        commenterName: "story_fan",
+        commentText: "I'd love to help!",
+        dmSentAt: null,
+        workspaceId: "workspace_123",
+        instagramAccountId: "ig_account_row_1",
+      })
+    );
+    expect(mockGetMessagingUsername).toHaveBeenCalledWith(
+      "decrypted_token",
+      "replier_42"
+    );
+    expectNothingSent();
+  });
+
+  it("uses no DM quota, rate-limit slot or follow check", async () => {
+    const processor = getProcessor();
+    await processor(collectJob());
+
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+    expect(mockReleaseWorkspaceDMReservation).not.toHaveBeenCalled();
+    expect(mockReserveDMSlot).not.toHaveBeenCalled();
+    expect(mockGetUserFollowStatus).not.toHaveBeenCalled();
+  });
+
+  it("does not duplicate the log on a retried job", async () => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue({ status: "COLLECTED" });
+
+    const processor = getProcessor();
+    await processor({ ...collectJob(), attemptsMade: 1 });
+
+    expect(mockPrisma.dmLog.upsert).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.create).not.toHaveBeenCalled();
+    expect(mockGetMessagingUsername).not.toHaveBeenCalled();
+    expectNothingSent();
+  });
+
+  it("still saves the reply when the username lookup fails", async () => {
+    mockGetMessagingUsername.mockResolvedValue(null);
+
+    const processor = getProcessor();
+    await processor(collectJob());
+
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          status: "COLLECTED",
+          commenterId: "replier_42",
+          commenterName: null,
+        }),
+      })
+    );
+    expectNothingSent();
+  });
+
+  it("still saves the reply when the lookup throws or the token can't be read", async () => {
+    mockDecryptToken.mockImplementation(() => {
+      throw new Error("bad key");
+    });
+
+    const processor = getProcessor();
+    await processor(collectJob());
+
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ status: "COLLECTED", commenterName: null }),
+      })
+    );
+    expectNothingSent();
+  });
+
+  it("reuses a username already known for the sender instead of looking it up", async () => {
+    mockPrisma.dmLog.findFirst.mockResolvedValue({ commenterName: "known_name" });
+
+    const processor = getProcessor();
+    await processor(collectJob());
+
+    expect(mockGetMessagingUsername).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.upsert.mock.calls[0][0].create.commenterName).toBe(
+      "known_name"
+    );
+  });
+
+  it("does not fall through to DM-keyword campaigns when the reply says AI", async () => {
+    mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "AI" });
+
+    const processor = getProcessor();
+    await processor(collectJob({ messageText: "AI" }));
+
+    // Only the story lookup ran; the keyword campaigns were never consulted.
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ storyIds: { has: "story_collect" } })
+    );
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert.mock.calls[0][0].where.automationId_commentId)
+      .toEqual({ automationId: "auto_collect", commentId: "dm:mid_collect" });
+    expectNothingSent();
+  });
+
+  it("logs and sends nothing even when the person owes an email to another campaign", async () => {
+    mockPrisma.lead.findFirst.mockResolvedValue({
+      id: "lead_pending",
+      igUserId: "replier_42",
+      username: "story_fan",
+      email: null,
+      status: "AWAITING_EMAIL",
+      invalidReplies: 0,
+      capturedAt: null,
+      captureMessageId: null,
+      productEmailedAt: null,
+      automation: {
+        ...mockAutomation,
+        id: "auto_email",
+        collectEmail: true,
+        emailDelivery: "DM",
+        emailPromptMessage: null,
+        emailSubject: null,
+        followUpEnabled: false,
+      },
+    });
+
+    const processor = getProcessor();
+    await processor(collectJob({ messageText: "jane@example.com" }));
+
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert.mock.calls[0][0].create.status).toBe("COLLECTED");
+    // The reply was not taken as the email answer.
+    expect(mockPrisma.lead.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.lead.update).not.toHaveBeenCalled();
+    expectNothingSent();
+  });
+
+  it("ignores a collect-only campaign whose story isn't the one replied to", async () => {
+    mockPrisma.automation.findMany.mockImplementation(
+      async (args: { where: Record<string, unknown> }) =>
+        "storyIds" in args.where ? [] : [keywordAutomation]
+    );
+    mockPrisma.dmLog.findFirst.mockResolvedValue({ commenterName: "story_fan" });
+
+    const processor = getProcessor();
+    await processor(collectJob({ storyId: "story_other", messageText: "AI" }));
+
+    // Normal behaviour for other stories: falls through to the keyword campaign.
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert.mock.calls.at(-1)?.[0].create.status).toBe("SENT");
+  });
+
+  it("excludes collect-only campaigns from general DM-keyword matching", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([keywordAutomation]);
+    mockPrisma.dmLog.findFirst.mockResolvedValue({ commenterName: "story_fan" });
+
+    const processor = getProcessor();
+    await processor(collectJob({ storyId: undefined, messageText: "AI" }));
+
+    expect(mockPrisma.automation.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ dmTriggerEnabled: true, collectOnly: false })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("never sends from a button tap on a collect-only campaign", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(collectAutomation);
+
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "replier_42",
+        payload: "reveal:auto_collect",
+      })
+    );
+
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+    expectNothingSent();
+  });
+});

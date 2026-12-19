@@ -20,6 +20,7 @@ async function heartbeat() {
       pid: process.pid,
       hostname: os.hostname(),
       startedAt,
+      commit: process.env.RAILWAY_GIT_COMMIT_SHA ?? null,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";

@@ -7,6 +7,10 @@ import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
 import { canManageWorkspace } from "@/lib/workspace-access";
+import {
+  COLLECT_ONLY_MESSAGING_OFF,
+  validateCampaignShape,
+} from "@/lib/campaigns/collect-only";
 
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
@@ -25,7 +29,11 @@ const createAutomationSchema = z
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
     storyIds: z.array(z.string().min(1).max(64)).max(20).optional().default([]),
-    dmMessage: z.string().min(1).max(1000),
+    // Story campaigns only: record the reply and send nothing. When on,
+    // dmMessage is optional and every messaging option is forced off.
+    collectOnly: z.boolean().optional().default(false),
+    // Required unless collectOnly (checked below).
+    dmMessage: z.string().max(1000).optional().default(""),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
     openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -73,6 +81,20 @@ const createAutomationSchema = z
       d.storyIds.length > 0,
     { message: "Choose which post(s) or stories trigger the campaign", path: ["postId"] }
   )
+  // Collect-only needs stories; everything else needs a real DM message.
+  .superRefine((d, ctx) => {
+    const problem = validateCampaignShape({
+      collectOnly: d.collectOnly,
+      storyIds: d.storyIds,
+      postId: d.postId ?? null,
+      matchAnyPost: d.matchAnyPost,
+      pendingNextReel: d.pendingNextReel,
+      dmMessage: d.dmMessage,
+    });
+    if (problem) {
+      ctx.addIssue({ code: "custom", message: problem.message, path: [problem.field] });
+    }
+  })
   // And it must match either specific words or any word.
   .refine((d) => d.matchAnyWord || d.keywords.length >= 1, {
     message: "Add at least one keyword, or match any word",
@@ -81,6 +103,7 @@ const createAutomationSchema = z
   // An opening DM needs both a message and a button label.
   .refine(
     (d) =>
+      d.collectOnly ||
       !d.openingDmEnabled ||
       (Boolean(d.openingDmMessage?.trim()) &&
         Boolean(d.openingDmButtonLabel?.trim())),
@@ -98,7 +121,10 @@ const updateAutomationSchema = z.object({
   matchAnyWord: z.boolean().optional(),
   dmTriggerEnabled: z.boolean().optional(),
   storyIds: z.array(z.string().min(1).max(64)).max(20).optional(),
-  dmMessage: z.string().min(1).max(1000).optional(),
+  collectOnly: z.boolean().optional(),
+  // May be empty only on a collect-only campaign; checked against the
+  // resulting campaign, not the patch alone.
+  dmMessage: z.string().max(1000).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
   openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -212,6 +238,7 @@ export async function GET(request: NextRequest) {
       sent: number;
       skipped: number;
       failed: number;
+      collected: number;
       clicks: number;
       topKeywords: { keyword: string; count: number }[];
     }
@@ -222,6 +249,7 @@ export async function GET(request: NextRequest) {
       sent: 0,
       skipped: 0,
       failed: 0,
+      collected: 0,
       clicks: 0,
       topKeywords: [],
     });
@@ -234,6 +262,8 @@ export async function GET(request: NextRequest) {
     if (row.status === "SENT") item.sent += count;
     if (row.status === "FAILED") item.failed += count;
     if (row.status.startsWith("SKIPPED_")) item.skipped += count;
+    // Recorded by a collect-only campaign: not a send, not a skip.
+    if (row.status === "COLLECTED") item.collected += count;
   }
 
   for (const row of clickCounts) {
@@ -263,6 +293,7 @@ export async function GET(request: NextRequest) {
         sent: 0,
         skipped: 0,
         failed: 0,
+        collected: 0,
         clicks: 0,
         topKeywords: [],
       };
@@ -364,7 +395,9 @@ export async function POST(request: NextRequest) {
     label: string;
     destinationUrl: string;
   }[] = [];
-  if (trackedDestinationUrl) {
+  const { collectOnly } = parsed.data;
+  // A collect-only campaign sends nothing, so it has no links to track.
+  if (trackedDestinationUrl && !collectOnly) {
     linkCreates.push({
       workspaceId,
       slug: generateTrackedLinkSlug(),
@@ -372,7 +405,7 @@ export async function POST(request: NextRequest) {
       destinationUrl: trackedDestinationUrl,
     });
   }
-  if (secondaryDestinationUrl) {
+  if (secondaryDestinationUrl && !collectOnly) {
     linkCreates.push({
       workspaceId,
       slug: generateTrackedLinkSlug(),
@@ -448,6 +481,9 @@ export async function POST(request: NextRequest) {
         : null,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
+      collectOnly,
+      // Collect-only: nothing that could message the person survives.
+      ...(collectOnly ? COLLECT_ONLY_MESSAGING_OFF : {}),
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -582,6 +618,32 @@ export async function PATCH(request: NextRequest) {
   if (automationData.publicReplyEnabled === false) {
     automationData.publicReplyMessages = [];
     automationData.publicReplyMessage = null;
+  }
+
+  // Validate the campaign as it will be saved, not the patch alone: turning
+  // collect-only on needs a story campaign, and turning it off (or editing a
+  // normal campaign) needs a real DM message.
+  const resulting = { ...existing, ...automationData };
+  const problem = validateCampaignShape({
+    collectOnly: resulting.collectOnly,
+    storyIds: resulting.storyIds,
+    postId: resulting.postId,
+    matchAnyPost: resulting.matchAnyPost,
+    pendingNextReel: resulting.pendingNextReel,
+    dmMessage: resulting.dmMessage,
+  });
+  if (problem) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: problem.message,
+        details: { fieldErrors: { [problem.field]: [problem.message] } },
+      },
+      { status: 400 }
+    );
+  }
+  if (resulting.collectOnly) {
+    Object.assign(automationData, COLLECT_ONLY_MESSAGING_OFF);
   }
 
   const updated = await prisma.automation.update({

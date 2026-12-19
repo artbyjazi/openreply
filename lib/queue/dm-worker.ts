@@ -421,6 +421,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   });
 
   for (const automation of automations) {
+    // Collect-only campaigns are story-only and never send.
+    if (automation.collectOnly) continue;
+
     // "Any word" campaigns fire on every comment; otherwise require a keyword hit.
     const matchResult = automation.matchAnyWord
       ? { matched: true, matchedKeyword: null }
@@ -851,6 +854,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
   if (
     !automation ||
+    // A collect-only campaign never sends, whatever button a stale DM carries.
+    automation.collectOnly ||
     automation.instagramAccount.instagramId !== instagramAccountId ||
     !automation.instagramAccount.accessToken
   ) {
@@ -1061,6 +1066,7 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
 
   if (
     !automation ||
+    automation.collectOnly ||
     !automation.followUpEnabled ||
     !automation.followUpMessage?.trim() ||
     automation.instagramAccount.instagramId !== instagramAccountId ||
@@ -1272,6 +1278,82 @@ async function handleEmailReply(job: Job<ProcessMessageJob>): Promise<boolean> {
 }
 
 /**
+ * Record a story reply for a collect-only campaign: who replied (sender id and
+ * username) and what they said, as a COLLECTED log. Sends nothing, spends no
+ * DM quota, and leaves dmSentAt empty. Idempotent per message, so a retried
+ * job never duplicates the row.
+ */
+async function collectReply(
+  automation: {
+    id: string;
+    workspaceId: string;
+    instagramAccountId: string;
+    instagramAccount: { accessToken: string | null };
+  },
+  message: Pick<ProcessMessageJob, "messageId" | "messageText" | "senderId">,
+  matchedKeyword: string | null
+): Promise<void> {
+  const { messageId, messageText, senderId } = message;
+  const dedupeId = `dm:${messageId}`;
+
+  const existingLog = await prisma.dmLog.findUnique({
+    where: {
+      automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+    },
+    select: { status: true },
+  });
+  if (existingLog?.status === "COLLECTED") return;
+
+  // Story webhooks carry only the sender's id. Reuse a name we already know,
+  // otherwise look it up. A failed lookup still saves the reply.
+  const knownName = await prisma.dmLog.findFirst({
+    where: {
+      workspaceId: automation.workspaceId,
+      commenterId: senderId,
+      commenterName: { not: null },
+    },
+    select: { commenterName: true },
+    orderBy: { createdAt: "desc" },
+  });
+  let username = knownName?.commenterName ?? null;
+  if (!username && automation.instagramAccount.accessToken) {
+    try {
+      username = await getMessagingUsername(
+        decryptToken(automation.instagramAccount.accessToken),
+        senderId
+      );
+    } catch (error) {
+      console.log("[DM Worker] Username lookup failed:", formatError(error));
+    }
+  }
+
+  const collected = {
+    status: "COLLECTED" as const,
+    commenterName: username,
+    commentText: messageText,
+    matchedKeyword,
+    errorMessage: null,
+    dmSentAt: null,
+  };
+
+  await prisma.dmLog.upsert({
+    where: {
+      automationId_commentId: { automationId: automation.id, commentId: dedupeId },
+    },
+    create: {
+      workspaceId: automation.workspaceId,
+      automationId: automation.id,
+      instagramAccountId: automation.instagramAccountId,
+      commenterId: senderId,
+      commentId: dedupeId,
+      attempts: 1,
+      ...collected,
+    },
+    update: collected,
+  });
+}
+
+/**
  * Reply to an inbound DM whose text matches a campaign's keywords.
  *
  * The user has messaged us, so the conversation is already open: this path
@@ -1282,10 +1364,6 @@ async function handleEmailReply(job: Job<ProcessMessageJob>): Promise<boolean> {
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId, storyId } =
     job.data;
-
-  // A reply to "what's your email?" is handled first. It is the answer to a
-  // question we asked, not a new keyword trigger.
-  if (await handleEmailReply(job)) return;
 
   const include = {
     instagramAccount: true,
@@ -1308,7 +1386,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   // A story reply is answered by the campaigns targeting that story. Only if
   // none of them match does it fall through to the general DM-keyword
   // campaigns — so one reply never triggers both a story and a DM campaign.
-  let candidates: {
+  // A matching collect-only campaign counts as a match here too.
+  let storyCandidates: {
     automation: Prisma.AutomationGetPayload<{ include: typeof include }>;
     matchResult: { matched: boolean; matchedKeyword: string | null };
   }[] = [];
@@ -1323,15 +1402,38 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       include,
       orderBy: { createdAt: "asc" },
     });
-    candidates = storyAutomations
+    storyCandidates = storyAutomations
       .map((automation) => ({ automation, matchResult: matches(automation) }))
       .filter((c) => c.matchResult.matched);
   }
 
-  if (candidates.length === 0) {
+  // Collect-only campaigns record the reply and send nothing. They run before
+  // the email-reply check: a reply to a collect-only story is never taken as
+  // the answer to another campaign's "what's your email?", which would
+  // message the person.
+  const collectCandidates = storyCandidates.filter((c) => c.automation.collectOnly);
+  for (const { automation, matchResult } of collectCandidates) {
+    await collectReply(automation, job.data, matchResult.matchedKeyword);
+  }
+  const sendingStoryCandidates = storyCandidates.filter(
+    (c) => !c.automation.collectOnly
+  );
+  if (collectCandidates.length > 0 && sendingStoryCandidates.length === 0) {
+    return;
+  }
+
+  // A reply to "what's your email?" is handled next. It is the answer to a
+  // question we asked, not a new keyword trigger.
+  if (await handleEmailReply(job)) return;
+
+  let candidates = sendingStoryCandidates;
+
+  if (storyCandidates.length === 0) {
     const automations = await prisma.automation.findMany({
       where: {
         dmTriggerEnabled: true,
+        // Collect-only campaigns never answer general DMs.
+        collectOnly: false,
         isActive: true,
         instagramAccount: { instagramId: instagramAccountId },
       },
@@ -1346,6 +1448,10 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const dedupeId = `dm:${messageId}`;
 
   for (const { automation, matchResult } of candidates) {
+    // Never reached for collect-only campaigns (filtered above); kept so no
+    // future change can make one send.
+    if (automation.collectOnly) continue;
+
     const existingLog = await prisma.dmLog.findUnique({
       where: {
         automationId_commentId: {
@@ -1359,7 +1465,8 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     // of the job must not send a second DM.
     if (
       existingLog?.status === "SENT" ||
-      existingLog?.status === "SKIPPED_PLAN_LIMIT"
+      existingLog?.status === "SKIPPED_PLAN_LIMIT" ||
+      existingLog?.status === "COLLECTED"
     ) {
       continue;
     }

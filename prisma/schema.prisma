@@ -189,6 +189,10 @@ model Automation {
   // ids) with a matching keyword. Story replies arrive as DMs, so they go
   // through the same follow / email / link steps as the DM trigger.
   storyIds String[] @default([])
+  // Collect-only (story campaigns only): record who replied and what they
+  // said as a COLLECTED log, and send nothing at all. dmMessage is stored
+  // empty and every messaging option is off.
+  collectOnly Boolean @default(false)
   dmMessage      String
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?
@@ -438,6 +442,8 @@ enum DmStatus {
   SKIPPED_RATE_LIMIT
   SKIPPED_PLAN_LIMIT
   SKIPPED_NO_MATCH
+  // A collect-only campaign recorded the reply; nothing was sent.
+  COLLECTED
 }
 
 enum LeadStatus {

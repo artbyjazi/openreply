@@ -40,6 +40,7 @@ interface Campaign {
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
   storyIds?: string[];
+  collectOnly?: boolean;
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -70,6 +71,7 @@ interface Campaign {
     sent: number;
     skipped: number;
     failed: number;
+    collected?: number;
     clicks: number;
     ctr: number;
   };
@@ -218,7 +220,10 @@ export default function CampaignDetailPage() {
         ? "Your next reel"
         : "A specific post or reel";
 
-  const metrics = [
+  const collectOnly = Boolean(campaign.collectOnly);
+  const metrics = collectOnly
+    ? [{ label: "Collected", value: campaign.analytics.collected ?? 0, tone: "" }]
+    : [
     { label: "Sends", value: campaign.analytics.sent, tone: "" },
     { label: "Clicks", value: campaign.analytics.clicks, tone: "" },
     { label: "CTR", value: `${campaign.analytics.ctr}%`, tone: "" },
@@ -227,7 +232,7 @@ export default function CampaignDetailPage() {
       value: campaign.analytics.failed,
       tone: campaign.analytics.failed > 0 ? "text-error" : "",
     },
-  ];
+      ];
 
   const thumbTile = (
     <div className="relative grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-border bg-surface-sunken text-muted sm:h-16 sm:w-16">
@@ -405,6 +410,16 @@ export default function CampaignDetailPage() {
               </Step>
             )}
 
+            {collectOnly && (
+              <Step icon={<UserIcon className="h-4 w-4" />} title="Their reply is saved">
+                <p className="text-sm text-foreground">
+                  Their username and what they said go to Logs as Collected. Nothing
+                  is sent to them.
+                </p>
+              </Step>
+            )}
+
+            {!collectOnly && (
             <Step
               icon={<LinkIcon className="h-4 w-4" />}
               title={hasLink ? "Then they get the DM with your link" : "Then they get a DM"}
@@ -457,6 +472,7 @@ export default function CampaignDetailPage() {
                 </div>
               )}
             </Step>
+            )}
 
             {campaign.followUpEnabled && campaign.followUpMessage && (
               <Step icon={<RefreshIcon className="h-4 w-4" />} title="Then a follow-up message">
@@ -519,7 +535,14 @@ export default function CampaignDetailPage() {
             </div>
           )}
 
-          {tab === "preview" && (
+          {tab === "preview" && collectOnly && (
+            <div className="card p-5 text-sm text-muted">
+              Collect-only: people who reply to the selected stories get nothing from
+              OpenReply. Their username and reply are saved under Logs.
+            </div>
+          )}
+
+          {tab === "preview" && !collectOnly && (
             <div className="flex justify-center rounded-2xl border border-border bg-surface-sunken px-2 py-6 sm:py-8">
               <CampaignPreview
                 tab={previewTab}
